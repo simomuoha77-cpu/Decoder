@@ -186,7 +186,7 @@ class MainActivity : Activity() {
                 out.append("PACKAGE INFORMATION\n")
                 out.append("Package: ${info.packageName}\nVersion: ${info.versionName ?: "Unknown"}\nVersion code: ${if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode}\n")
                 if (android.os.Build.VERSION.SDK_INT >= 24) {
-                    out.append("Minimum SDK: ${info.applicationInfo.minSdkVersion}\nTarget SDK: ${info.applicationInfo.targetSdkVersion}\n")
+                    out.append("Minimum SDK: ${info.applicationInfo?.minSdkVersion?.toString() ?: "Unknown"}\nTarget SDK: ${info.applicationInfo?.targetSdkVersion?.toString() ?: "Unknown"}\n")
                 }
                 val perms = info.requestedPermissions?.toList().orEmpty()
                 out.append("\nDECLARED PERMISSIONS (${perms.size})\n")
