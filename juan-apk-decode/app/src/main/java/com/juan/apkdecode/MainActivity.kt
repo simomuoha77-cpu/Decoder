@@ -177,7 +177,7 @@ class MainActivity : Activity() {
                     names.add(entry.name)
                     if (entry.name.startsWith("assets/") || entry.name.endsWith(".xml") || entry.name.endsWith(".json") || entry.name.endsWith(".txt") || entry.name.endsWith(".properties")) {
                         val bytes = zip.readBytes()
-                        if (bytes.size <= 2_000_000) strings.append(String(bytes, Charsets.UTF_8)).append('\\n')
+                        if (bytes.size <= 2_000_000) strings.append(String(bytes, Charsets.UTF_8)).append('\n')
                     }
                 }
                 zip.closeEntry(); entry = zip.nextEntry
