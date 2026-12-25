@@ -122,39 +122,78 @@ object EncodingEngine {
     }
 }
 
-/** Finds balanced-brace JSON object/array fragments embedded in a larger blob of text. */
+/**
+ * Finds balanced-brace JSON object/array fragments embedded in a larger blob of text, in a
+ * single linear pass (no regex backtracking).
+ *
+ * The previous implementation (inherited from the original project) used a regex with a lazy,
+ * bounded lookahead — `[\{\[](?=.{0,N}?"key":)` — evaluated at every '{' or '[' in the source
+ * text. That is fine against a short, mostly-JSON document, but the text handed to this function
+ * can be an entire DEX file's extracted string pool: hundreds of thousands of raw string
+ * constants, a large fraction of which are array-type descriptors like
+ * "[Ljava/lang/String;" — every one of those is a stray, unmatched '[' that is not JSON at all.
+ * The regex engine had to re-scan up to N characters forward from *each* of those to conclude
+ * there was no match, which is effectively O(stray brackets × N) and is almost certainly why a
+ * large real-world APK (e.g. NeutroVPN) hung indefinitely during "Classifying results" instead
+ * of completing or reporting zero profiles. This rewrite tracks bracket nesting with an explicit
+ * stack in one O(n) pass instead, so it can't blow up this way regardless of how much stray
+ * bracket-shaped noise is in the input.
+ */
 object JsonFragmentFinder {
-    private val anchor = Regex(
-        "(?s)[\\{\\[](?=.{0,300000}?\"(?:Name|ServerIPHost|SlowDNSHost|V2rayAddress|ServerProtocol|Servers)\"\\s*:)"
-    )
+    private val anchorKeys = setOf("Name", "ServerIPHost", "SlowDNSHost", "V2rayAddress", "ServerProtocol", "Servers")
+    private const val MAX_RESULTS = 500
+    private const val MAX_STACK_DEPTH = 50_000 // safety cap only; ordinary config JSON nests nowhere near this deep
+
+    private class Frame(val openChar: Char, val start: Int) {
+        var interesting = false
+    }
 
     fun findJsonObjects(src: String): List<String> {
         val trimmed = src.trim()
         val results = mutableListOf<String>()
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) results.add(trimmed)
-        for (m in anchor.findAll(src)) {
-            val openChar = src[m.range.first]
-            val closeChar = if (openChar == '{') '}' else ']'
-            var depth = 0
-            var quoted = false
-            var escaped = false
-            var end = -1
-            val limit = minOf(src.length, m.range.first + 400000)
-            for (i in m.range.first until limit) {
-                val c = src[i]
-                if (quoted) {
-                    if (escaped) escaped = false
-                    else if (c == '\\') escaped = true
-                    else if (c == '"') quoted = false
-                    continue
+
+        val stack = ArrayDeque<Frame>()
+        var inQuote = false
+        var escaped = false
+        var quoteStart = -1
+        val n = src.length
+        var i = 0
+        while (i < n) {
+            val c = src[i]
+            if (inQuote) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> {
+                        inQuote = false
+                        // If this quoted span is one of our anchor keys and is actually used as
+                        // a JSON key (next non-space char is ':'), mark its enclosing bracket.
+                        val content = src.substring(quoteStart + 1, i)
+                        if (content in anchorKeys) {
+                            var j = i + 1
+                            while (j < n && src[j].isWhitespace()) j++
+                            if (j < n && src[j] == ':') {
+                                stack.lastOrNull()?.interesting = true
+                            }
+                        }
+                    }
                 }
-                when (c) {
-                    '"' -> quoted = true
-                    openChar -> depth++
-                    closeChar -> { depth--; if (depth == 0) { end = i + 1; break } }
+                i++
+                continue
+            }
+            when (c) {
+                '"' -> { inQuote = true; quoteStart = i }
+                '{', '[' -> if (stack.size < MAX_STACK_DEPTH) stack.addLast(Frame(c, i))
+                '}', ']' -> if (stack.isNotEmpty()) {
+                    val top = stack.removeLast()
+                    val expectedOpen = if (c == '}') '{' else '['
+                    if (top.openChar == expectedOpen && top.interesting && results.size < MAX_RESULTS) {
+                        results.add(src.substring(top.start, i + 1))
+                    }
                 }
             }
-            if (end > 0) results.add(src.substring(m.range.first, end))
+            i++
         }
         return results
     }
