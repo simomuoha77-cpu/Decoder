@@ -1,0 +1,150 @@
+package com.juan.apkdecode
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Field names this tool knows how to recognise, taken from the reference export schema
+ * ("MM TUNNEL_result (2).txt"). Field names are preserved exactly as found; nothing here
+ * invents or renames a field.
+ */
+object ProfileSchema {
+    // Fields that appear on an individual server/profile object.
+    val SERVER_FIELDS = listOf(
+        "Name", "Flag", "ServerIPHost", "ServerType", "ServerProtocol",
+        "OpenVPNTCPPort", "OpenVPNUdpPort", "SSH_Port", "SSLPort", "isdefUser",
+        "OVPNUser", "OVPNPass", "UDP_obfs", "UDP_user", "Default_cert",
+        "CustomCertificate", "SlowDNSHost", "SlowDNSKey",
+        "V2rayProtocol", "V2rayUUID", "V2rayPath", "V2rayProto", "H2pass", "ServerInfo"
+    )
+    val SERVER_FIELDS_LOWER = SERVER_FIELDS.map { it.lowercase() }.toSet()
+
+    // A field whose presence is strong evidence this object is actually a server profile
+    // and not some unrelated JSON blob that merely reuses a couple of common key names.
+    val STRONG_HOST_FIELDS_LOWER = setOf(
+        "serveriphost", "slowdnshost", "v2rayaddress", "v2rayhost", "serverhost"
+    )
+
+    // Fields that, together with a host field, make a profile "confirmed" rather than "partial".
+    val REQUIRED_FOR_CONFIRMED_LOWER = setOf("name")
+
+    // Root-wrapper keys seen alongside "Servers" in the reference file. Preserved verbatim
+    // on export when present; never fabricated when absent.
+    val ROOT_METADATA_FIELDS = listOf(
+        "Version", "ReleaseNotes", "Telegram", "WhatsApp", "Facebook",
+        "DefOVPNUser", "DefOVPNPass", "HysteriaUser", "HysteriaOBFS", "DefaultOVPNCert",
+        "isTimerOn", "timetoadd", "Networks"
+    )
+
+    val SENSITIVE_KEY_HINTS = listOf(
+        "pass", "password", "token", "secret", "uuid", "key", "cert", "auth", "user", "h2pass"
+    )
+
+    fun isSensitiveKey(key: String) = SENSITIVE_KEY_HINTS.any { key.contains(it, ignoreCase = true) }
+}
+
+enum class ProfileStatus { CONFIRMED, PARTIAL }
+
+data class RecoveredProfile(
+    val status: ProfileStatus,
+    val fields: JSONObject,
+    val missingFields: List<String>,
+    val reason: String?,
+    val sourceHint: String
+)
+
+/**
+ * Walks parsed JSON fragments (from embedded JSON documents, decoded strings, decompressed
+ * entries, or database rows) looking for objects that structurally match the server-profile
+ * schema above. This is pattern recognition over already-parsed/decoded data, not guessing:
+ * an object only becomes a profile when it actually carries the schema's field names.
+ */
+object ProfileClassifier {
+
+    fun classify(obj: JSONObject, sourceHint: String): RecoveredProfile? {
+        val keys = obj.keys().asSequence().toList()
+        val keysLower = keys.map { it.lowercase() }.toSet()
+        val matched = keysLower.count { it in ProfileSchema.SERVER_FIELDS_LOWER }
+        val hasStrongHost = keysLower.any { it in ProfileSchema.STRONG_HOST_FIELDS_LOWER }
+        if (matched < 3 || !hasStrongHost) return null
+
+        val copy = JSONObject()
+        for (k in keys) copy.put(k, obj.opt(k))
+
+        val hostKey = ProfileSchema.SERVER_FIELDS.firstOrNull {
+            it.lowercase() in ProfileSchema.STRONG_HOST_FIELDS_LOWER && copy.has(it)
+        }
+        val hostValue = hostKey?.let { copy.optString(it, "") } ?: ""
+        val nameValue = (keys.firstOrNull { it.equals("Name", true) })?.let { copy.optString(it, "") } ?: ""
+
+        val missing = mutableListOf<String>()
+        if (hostValue.isBlank()) missing.add(hostKey ?: "ServerIPHost")
+        if (nameValue.isBlank()) missing.add("Name")
+        val hasProtocolOrPort = keysLower.any {
+            it in setOf("serverprotocol", "openvpntcpport", "openvpnudpport", "ssh_port", "sslport", "v2rayprotocol", "v2rayproto")
+        }
+        if (!hasProtocolOrPort) missing.add("protocol/port field")
+
+        val status = if (missing.isEmpty()) ProfileStatus.CONFIRMED else ProfileStatus.PARTIAL
+        val reason = if (status == ProfileStatus.PARTIAL)
+            "Missing or empty: ${missing.joinToString(", ")}" else null
+
+        return RecoveredProfile(status, copy, missing, reason, sourceHint)
+    }
+
+    /** Recursively walks a JSON value, classifying every object encountered. */
+    fun walk(value: Any?, sourceHint: String, out: MutableMap<String, RecoveredProfile>) {
+        when (value) {
+            is JSONObject -> {
+                classify(value, sourceHint)?.let { profile ->
+                    val id = identity(profile.fields)
+                    val existing = out[id]
+                    // Prefer a confirmed profile over a partial one found elsewhere, and prefer
+                    // the one with more populated fields when status ties.
+                    if (existing == null ||
+                        (existing.status != ProfileStatus.CONFIRMED && profile.status == ProfileStatus.CONFIRMED) ||
+                        (existing.status == profile.status && profile.fields.length() > existing.fields.length())
+                    ) out[id] = profile
+                }
+                val it = value.keys()
+                while (it.hasNext()) walk(value.opt(it.next()), sourceHint, out)
+            }
+            is JSONArray -> for (i in 0 until value.length()) walk(value.opt(i), sourceHint, out)
+        }
+    }
+
+    private fun identity(obj: JSONObject): String {
+        val name = obj.optString("Name", "")
+        val host = obj.optString("ServerIPHost", obj.optString("SlowDNSHost", obj.optString("V2rayAddress", "")))
+        val uuid = obj.optString("V2rayUUID", "")
+        return "$name|$host|$uuid"
+    }
+
+    /** Looks for a top-level wrapper object (one containing a "Servers" array) in [text]. */
+    fun findRootWrapper(text: String): JSONObject? {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val obj = JSONObject(trimmed)
+            if (obj.has("Servers") && obj.opt("Servers") is JSONArray) obj else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun redacted(obj: JSONObject): JSONObject {
+        val out = JSONObject()
+        val it = obj.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            out.put(k, if (ProfileSchema.isSensitiveKey(k)) "[VALUE HIDDEN]" else obj.opt(k))
+        }
+        return out
+    }
+}
+
+/** A reference/API endpoint found in the APK that looks like it supplies VPN config remotely. */
+data class RemoteConfigReference(val value: String, val kind: String)
+
+/** A table/column pair found in an embedded SQLite database that looks configuration-related. */
+data class DbFinding(val table: String, val rowCount: Int, val matchedColumns: List<String>)

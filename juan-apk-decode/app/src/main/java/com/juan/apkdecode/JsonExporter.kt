@@ -1,0 +1,81 @@
+package com.juan.apkdecode
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Builds the exported JSON. The "Servers" array and any root metadata fields follow the exact
+ * field names of the reference schema (MM TUNNEL_result) with original values preserved verbatim
+ * — nothing is renamed, reformatted, or fabricated. Extraction provenance (what this tool found
+ * versus could not find) is kept under a separate, clearly-named key so it never collides with
+ * fields a VPN client app would actually read from this file.
+ */
+object JsonExporter {
+
+    fun build(result: AnalysisResult, includeSensitiveValues: Boolean): JSONObject {
+        val out = JSONObject()
+
+        // Preserve root-level metadata exactly as found (Version, DefOVPNUser, Telegram, ...).
+        result.rootWrapper?.let { wrapper ->
+            for (key in ProfileSchema.ROOT_METADATA_FIELDS) {
+                if (wrapper.has(key)) out.put(key, wrapper.opt(key))
+            }
+        }
+
+        val servers = JSONArray()
+        result.confirmed.forEach { profile ->
+            servers.put(if (includeSensitiveValues) profile.fields else ProfileClassifier.redacted(profile.fields))
+        }
+        out.put("Servers", servers)
+
+        val partialArray = JSONArray()
+        result.partial.forEach { profile ->
+            val entry = JSONObject()
+            entry.put("fields", if (includeSensitiveValues) profile.fields else ProfileClassifier.redacted(profile.fields))
+            entry.put("missingFields", JSONArray(profile.missingFields))
+            entry.put("reason", profile.reason ?: JSONObject.NULL)
+            entry.put("sourceEntry", profile.sourceHint)
+            partialArray.put(entry)
+        }
+
+        val remoteArray = JSONArray()
+        result.remoteConfigRefs.forEach { ref ->
+            val entry = JSONObject()
+            entry.put("reference", ref.value)
+            entry.put("kind", ref.kind)
+            remoteArray.put(entry)
+        }
+
+        val meta = JSONObject()
+        meta.put("tool", "JUAN APK DECODE")
+        meta.put("apkFileName", result.apkName)
+        meta.put("apkSizeBytes", result.apkSizeBytes)
+        meta.put("packageName", result.packageName ?: JSONObject.NULL)
+        meta.put("versionName", result.versionName ?: JSONObject.NULL)
+        meta.put("versionCode", result.versionCode ?: JSONObject.NULL)
+        meta.put("archiveEntryCount", result.entryCount)
+        meta.put("dexFilesScanned", result.dexCount)
+        meta.put("bytesScanned", result.bytesScanned)
+        meta.put("entryReadFailures", result.entriesFailed.size)
+        meta.put("entriesSkippedOversize", result.entriesSkippedOversize)
+        meta.put("scanCancelledEarly", result.wasCancelled)
+        meta.put("confirmedProfileCount", result.confirmed.size)
+        meta.put("partialProfileCount", result.partial.size)
+        meta.put("partialProfiles", partialArray)
+        meta.put("remoteConfigurationReferences", remoteArray)
+        meta.put("sensitiveValuesIncluded", includeSensitiveValues)
+        meta.put(
+            "extractionStatus",
+            when {
+                result.confirmed.isNotEmpty() -> "CONFIRMED_PROFILES_RECOVERED"
+                result.partial.isNotEmpty() -> "PARTIAL_PROFILES_ONLY"
+                result.remoteConfigRefs.isNotEmpty() -> "REMOTE_ONLY_NOT_STATICALLY_RECOVERABLE"
+                else -> "NO_PROFILES_RECOVERED"
+            }
+        )
+        meta.put("limitations", JSONArray(result.unsupportedNotes))
+        out.put("_JuanApkDecodeMeta", meta)
+
+        return out
+    }
+}

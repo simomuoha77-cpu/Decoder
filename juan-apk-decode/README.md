@@ -1,19 +1,73 @@
 # JUAN APK DECODE
 
-Android static APK/configuration analyzer. The analyzer does not install or execute imported APKs.
+Android static-analysis tool that imports a VPN client APK (or a loose `.json`/`.txt`
+configuration file) and recovers the VPN server profiles it ships with, in the same field
+layout as the reference export (`MM TUNNEL_result (2).txt`). The app never installs or
+executes the imported APK — everything here is a read of the archive's bytes.
 
-## Implemented analysis paths
-- APK ZIP directory enumeration and independent per-entry reads (a damaged entry is logged and skipped rather than aborting the entire scan).
-- DEX string-table extraction from every `classes*.dex` entry.
-- Printable ASCII and UTF-16LE string extraction from binary resources and native libraries.
-- Asset, raw-resource, text/config, JSON, XML, database-file and binary-file candidate scanning.
-- GZIP and ZLIB candidate decompression where the input is supported.
-- One-level nested ZIP/JAR/APK inspection with per-entry error handling.
-- Structured JSON profile-object recognition and deduplication.
-- Candidate hostname, IPv4, context-labelled port, protocol and payload/SNI marker reporting, explicitly labelled as unconfirmed indicators.
-- Export of recovered structured profile objects as JSON.
+## What's implemented
 
-## Important limits
-This is static analysis, not a universal decryption or runtime instrumentation tool. It does not recover plaintext from arbitrary cryptographic encryption, execute app code, bypass login/access controls, or retrieve server data from remote services. DEX strings alone cannot reveal values assembled dynamically from code. A hostname or port candidate is not proof of a complete or working server profile. Credential-like values and private keys are not exported.
+| Spec engine | Implementation |
+|---|---|
+| A. Archive/ZIP | `Analyzer.kt` enumerates every entry with `ZipFile`, reads each independently (one bad entry is logged and skipped, not fatal), and inspects one level of nested `.zip`/`.jar`/`.apk` entries. |
+| B. DEX | `DexEngine.kt` reads the `classes*.dex` string pool directly from `string_ids`/`string_data_item` (every compiled string literal — keys, hosts, field names). This is **not** a bytecode disassembler; it cannot see values assembled only at runtime, and the code/docs say so. |
+| C. JSON/XML | `JsonFragmentFinder.kt` isolates balanced-brace JSON fragments from arbitrary text (decompiled strings, decoded blobs, DB rows) and `ProfileClassifier.kt` walks them, preserving original field names/values. XML is handled as printable-string extraction only (see Limits). |
+| D. Binary/encoding | `PrintableStringEngine` (ASCII + UTF-16LE runs) and `EncodingEngine` (Base64 and hex token detection + decode, kept only when the decoded text looks configuration-related). |
+| E. Compression | GZIP and DEFLATE candidate decompression, bounded per-entry read sizes, and a compression-ratio guard that rejects entries that look like a zip-bomb. |
+| F. Database | `DbEngine.kt` detects the SQLite file header, opens a private read-only copy, and scans tables whose columns match ≥2 schema field names. |
+| G. Native libraries | ELF-embedded strings are extracted the same way as any other binary (printable-string scan). True ELF symbol-table parsing is **not** implemented — see Limits. |
+| H. Resources | `assets/`, `res/raw/`, and other resource entries are scanned the same way as other archive entries. |
+| 6. Remote config detection | `RemoteConfigEngine.kt` flags URLs that look like a server-list/config API, separately from confirmed profiles, and the report explains when an app's servers are most likely delivered at runtime instead of bundled. |
+| 7/8. Live progress + sectioned results | `MainActivity` runs the scan on a background thread, posts per-entry progress (current engine, current file, percent, running confirmed/partial/failed counts) and supports cancellation. Results are shown in separate Confirmed / Partial / Configuration References / Embedded Databases / Candidate Indicators / Unsupported / Entry Errors sections (`ReportFormatter.kt`). |
+| 9. JSON export | `JsonExporter.kt` reproduces the reference schema's field names and root metadata (`Version`, `DefOVPNUser`, etc. when present) exactly, with provenance under a separate `_JuanApkDecodeMeta` key so it never collides with what a VPN client would read. Sensitive-looking fields (passwords, UUIDs, certs, keys) are redacted by default; a checkbox lets the user explicitly include real values, since recovering them is the whole point of the tool. |
+| 5. Profile recognition | `ProfileClassifier.kt` requires at least 3 schema fields **and** a recognised host field before anything is treated as a profile at all, then separately classifies CONFIRMED (has name + host + a protocol/port field) vs PARTIAL (missing one of those) — a bare IP/hostname found in text never becomes a profile on its own. |
 
-Build with Android Gradle Plugin and Kotlin using JDK 17. The repository does not include a Gradle wrapper; build verification must be performed in CI or an Android build environment.
+## Honest limitations (please read before trusting a "no profiles found" result)
+
+- **DEX analysis is string-pool extraction, not bytecode data-flow analysis.** If a server list is built at runtime (e.g. decrypted from an asset, or fetched and then assembled field-by-field in code), this tool will not reconstruct it. It will, however, usually still see the decrypted/decompressed result once it lands as a JSON-ish string somewhere.
+- **Binary/compiled Android XML (AXML) is not structurally parsed.** `res/*.xml` entries inside an APK are almost always compiled binary XML, not plain text; this tool reads them as printable strings, not as a tag/attribute tree. Config values stored as plain key/value pairs inside those strings are still often recoverable; XML resources with the data split across many separate binary-encoded attributes may not be.
+- **Native libraries (`lib/*.so`) are not parsed as ELF.** No symbol table, section header, or relocation parsing — only the same printable-string scan as any other binary entry. A config a native library builds internally before returning a value to Java is invisible to this tool.
+- **SQLCipher-encrypted or otherwise non-standard SQLite files will fail to open**, and the report says so per-file rather than silently showing nothing.
+- **Strong encryption of the profile data defeats this tool by design.** It does not attempt to break encryption, and that's intentional, not a bug to fix.
+- A hostname, IP, or port found anywhere in the APK is **always** reported only as a "candidate indicator," never promoted to a profile — only objects that structurally match the schema (≥3 known fields, including a host field) become CONFIRMED/PARTIAL.
+
+## Build
+
+The repository has no Gradle wrapper checked in (same as before this change) — build with Android Studio (Giraffe+ with AGP/Kotlin matching the versions in `build.gradle.kts`) or via the included GitHub Actions workflow (`.github/workflows/build-apk.yml`), which installs its own Gradle 8.9 + JDK 17 + Android SDK 35 and runs `assembleDebug`. Push this project to a GitHub repo (or run the workflow via `workflow_dispatch`) to produce `app-debug.apk` as a build artifact. A release build needs your own signing config added to `app/build.gradle.kts` (none is included, since a signing key is yours to provide, not something to fabricate here).
+
+## Automated tests
+
+`app/src/test/java/com/juan/apkdecode/` has JUnit4 tests for every engine that has no Android
+framework dependency at runtime: `DexEngineTest` (hand-built synthetic DEX string pool),
+`ProfileClassifierTest`, `EnginesTest` (JSON fragment isolation, candidate indicators, remote
+config detection, SQLite header detection). Run them with `./gradlew test` (or `gradle test`
+with no wrapper) once the project is opened in an environment with the Android Gradle Plugin —
+they run on the JVM, no emulator or device needed. **These tests could not actually be executed
+from the environment that produced this change** (no Android SDK/Gradle available there); they
+are reviewed by hand for correctness against the engine logic but have not been run. Please run
+`./gradlew test` yourself and treat that as the first verification step.
+
+`MainActivity`, `Analyzer`, `DbEngine`'s actual database I/O, and `EncodingEngine`'s Base64
+decoding depend on Android framework classes and need an instrumented test (a device or
+emulator) or Robolectric to exercise automatically; none is included yet.
+
+## Testing against real APKs
+
+This change was written and reasoned about without access to `NeutroVpn-signed.apk` or the
+`Netflix Premium.apk` mentioned in the brief — neither file was attached to the conversation that
+produced it, only `MM TUNNEL_result (2).txt` (used to confirm the exact export schema above) and
+the existing source project. **No claim is made that this build recovers NeutroVPN's servers or
+reproduces the prior ZIP-handling failure fix** — that still needs to be run against the actual
+APK. If you attach `NeutroVpn-signed.apk` (and, ideally, the Netflix APK that triggered the
+earlier ZIP bug) in a follow-up, the next pass can run the analyzer's logic against them directly
+and report real, verified results instead of a description of what the code is supposed to do.
+
+## Security notes
+
+- The original APK file is only read, never modified, installed, or executed.
+- Nested archive and compressed-entry reads are bounded (size caps, entry-count caps, a
+  compression-ratio check) to avoid memory exhaustion from a crafted entry.
+- SQLite inspection opens databases read-only from a private cache copy.
+- Credential-like fields are redacted in the UI report and in JSON export unless the user
+  explicitly opts in to including real values for the files they are scanning on their own
+  device — nothing is ever uploaded anywhere by this app.

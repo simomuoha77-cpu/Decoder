@@ -11,8 +11,8 @@ android {
         applicationId = "com.juan.apkdecode"
         minSdk = 23
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
     }
 
     compileOptions {
@@ -23,4 +23,19 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    testOptions {
+        unitTests {
+            // DexEngine's tests are pure byte-array logic and need no override. The JSON-based
+            // tests (ProfileClassifier, JsonFragmentFinder) need the real org.json implementation
+            // instead of the "Stub!" classes in android.jar, which is what the dependency below
+            // provides on the unit test classpath.
+            isReturnDefaultValues = true
+        }
+    }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
 }
