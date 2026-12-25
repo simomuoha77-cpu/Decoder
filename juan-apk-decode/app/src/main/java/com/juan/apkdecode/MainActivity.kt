@@ -17,6 +17,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
+import java.util.Enumeration
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
@@ -163,49 +165,161 @@ class MainActivity : Activity() {
             ?: error("Cannot open APK")
         val sources = mutableListOf<String>()
         val entryNames = mutableListOf<String>()
+        val failures = mutableListOf<String>()
         var dexCount = 0
+        var scannedBytes = 0L
+        var skippedLarge = 0
         try {
-            ZipInputStream(temp.inputStream().buffered()).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        entryNames.add(entry.name)
-                        val bytes = readEntry(zip, 12 * 1024 * 1024)
-                        when {
-                            entry.name.matches(Regex("classes(\\d*)\\.dex")) -> {
-                                dexCount++
-                                sources.add(extractDexStrings(bytes).joinToString("\n"))
-                            }
-                            entry.name.startsWith("assets/") || entry.name.startsWith("res/raw/") ||
-                                entry.name.endsWith(".json", true) || entry.name.endsWith(".txt", true) ||
-                                entry.name.endsWith(".conf", true) || entry.name.endsWith(".cfg", true) ||
-                                entry.name.endsWith(".ovpn", true) || entry.name.endsWith(".xml", true) ||
-                                entry.name.endsWith(".db", true) || entry.name.endsWith(".sqlite", true) -> {
-                                val decoded = decodeCandidate(bytes)
-                                if (decoded.isNotBlank()) sources.add(decoded)
-                            }
+            // ZipFile reads entries independently. A corrupt compressed entry is recorded and
+            // skipped instead of terminating the scan of every later APK entry.
+            ZipFile(temp).use { apk ->
+                val entries = apk.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory) continue
+                    entryNames.add(entry.name)
+                    try {
+                        val limit = if (entry.name.matches(Regex("classes(\\d*)\\.dex"))) 48 * 1024 * 1024 else 10 * 1024 * 1024
+                        val bytes = apk.getInputStream(entry).use { readBounded(it, limit) }
+                        if (bytes == null) { skippedLarge++; continue }
+                        scannedBytes += bytes.size
+                        val isDex = entry.name.matches(Regex("classes(\\d*)\\.dex"))
+                        if (isDex) dexCount++
+                        if (entry.name.endsWith(".zip", true) || entry.name.endsWith(".jar", true) || entry.name.endsWith(".apk", true)) {
+                            val nested = scanNestedArchive(bytes)
+                            if (nested.isNotBlank()) sources.add(nested)
                         }
+                        // Scan all entries for printable constants; decode structured text and
+                        // compressed payloads for likely configuration-bearing files.
+                        val strings = extractPrintableStrings(bytes)
+                        if (isDex) sources.add(strings + "\n" + extractDexStrings(bytes).joinToString("\n"))
+                        else if (isLikelyConfigEntry(entry.name) || looksStructured(bytes)) {
+                            val decoded = decodeCandidate(bytes)
+                            if (decoded.isNotBlank()) sources.add(decoded)
+                            if (strings.isNotBlank()) sources.add(strings)
+                        } else if (entry.name.startsWith("lib/") || entry.name.startsWith("res/")) {
+                            if (strings.isNotBlank()) sources.add(strings)
+                        }
+                    } catch (e: Exception) {
+                        failures.add("${entry.name}: ${e.javaClass.simpleName}")
                     }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
                 }
             }
             val profiles = extractProfiles(sources)
+            val allText = sources.joinToString("\n")
             val out = StringBuilder()
-            out.append("JUAN APK DECODE — SERVER PROFILE EXPORT\n")
+            out.append("JUAN APK DECODE — STATIC SERVER CONFIGURATION ANALYSIS\n")
             out.append("Input: $name\nAPK entries: ${entryNames.size}\nDEX files scanned: $dexCount\n")
-            out.append("\nRecovered server profiles: ${profiles.length()}\n\n")
+            out.append("Data scanned: ${scannedBytes / 1024} KB\nEntry failures: ${failures.size}\nOversized entries skipped: $skippedLarge\n")
+            out.append("\nRecovered structured server profiles: ${profiles.length()}\n\n")
             if (profiles.length() > 0) {
                 out.append(profiles.toString(2))
                 out.append("\n\nEXPORT FORMAT: JSON array; source field names and values retained.\n")
             } else {
-                out.append("NO COMPLETE SERVER PROFILES RECOVERED\n")
-                out.append("The APK was scanned for JSON/profile objects in DEX string tables, assets, raw resources, text/config files and supported compressed content.\n")
-                out.append("This does not prove profiles do not exist: they may be encrypted with an unavailable key, assembled at runtime, stored in an unsupported binary database, or downloaded from a remote service.\n")
+                out.append("NO COMPLETE STRUCTURED SERVER PROFILES RECOVERED\n")
+                out.append("The scan did not identify a complete profile object. Candidate indicators below are not confirmed working server profiles.\n\n")
             }
-            out.append("\nStatic analysis only. The APK was not installed or executed.\n")
+            appendCandidateNetworkIndicators(out, allText)
+            if (failures.isNotEmpty()) {
+                out.append("\nENTRY READ ERRORS (scan continued):\n")
+                failures.take(30).forEach { out.append(" • $it\n") }
+                if (failures.size > 30) out.append(" • … ${failures.size - 30} more\n")
+            }
+            out.append("\nANALYSIS LIMITS: Static analysis only. No app code was installed or executed. Runtime-generated, remotely downloaded, or strongly encrypted configuration may not be recoverable from the APK alone. Credential values and private keys are not exported.\n")
             return out.toString()
         } finally { temp.delete() }
+    }
+
+    private fun scanNestedArchive(bytes: ByteArray): String {
+        val found = StringBuilder()
+        try {
+            ZipInputStream(ByteArrayInputStream(bytes)).use { nested ->
+                var entry = nested.nextEntry
+                var count = 0
+                while (entry != null && count++ < 500) {
+                    if (!entry.isDirectory) {
+                        try {
+                            val content = readBounded(nested, 4 * 1024 * 1024)
+                            if (content != null) {
+                                if (entry.name.matches(Regex("classes(\\d*)\\.dex")))
+                                    found.append(extractDexStrings(content).joinToString("\n")).append('\n')
+                                else found.append(extractPrintableStrings(content)).append('\n')
+                            }
+                        } catch (_: Exception) { /* skip only the damaged nested entry */ }
+                    }
+                    try { nested.closeEntry() } catch (_: Exception) { break }
+                    entry = try { nested.nextEntry } catch (_: Exception) { null }
+                }
+            }
+        } catch (_: Exception) { /* not a readable nested ZIP */ }
+        return found.toString()
+    }
+
+    private fun readBounded(input: java.io.InputStream, limit: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16384)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > limit) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun isLikelyConfigEntry(name: String): Boolean {
+        val n = name.lowercase()
+        return n.startsWith("assets/") || n.startsWith("res/raw/") ||
+            listOf(".json", ".txt", ".conf", ".cfg", ".ovpn", ".xml", ".db", ".sqlite", ".properties", ".dat", ".bin", ".pb").any { n.endsWith(it) }
+    }
+
+    private fun looksStructured(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        val sample = String(bytes, 0, minOf(bytes.size, 8192), Charsets.ISO_8859_1)
+        return sample.count { it == '{' || it == '}' || it == ':' || it == '=' } >= 3
+    }
+
+    // Extract printable ASCII and UTF-16LE runs from binary resources and native libraries.
+    private fun extractPrintableStrings(bytes: ByteArray): String {
+        val out = StringBuilder()
+        var i = 0
+        while (i < bytes.size) {
+            val start = i
+            while (i < bytes.size && (bytes[i].toInt() and 255) in 32..126) i++
+            if (i - start >= 4) out.append(String(bytes, start, i - start, Charsets.US_ASCII)).append('\n')
+            i = maxOf(i + 1, start + 1)
+        }
+        i = 0
+        while (i + 1 < bytes.size) {
+            val start = i
+            while (i + 1 < bytes.size && (bytes[i].toInt() and 255) in 32..126 && bytes[i + 1].toInt() == 0) i += 2
+            if (i - start >= 8) out.append(String(bytes, start, i - start, Charsets.UTF_16LE)).append('\n')
+            i = maxOf(i + 2, start + 2)
+        }
+        return out.toString()
+    }
+
+    private fun appendCandidateNetworkIndicators(out: StringBuilder, source: String) {
+        val hostPattern = Regex("(?i)(?<![A-Z0-9_-])(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\\.)+[A-Z]{2,}(?![A-Z0-9_-])")
+        val hosts = hostPattern.findAll(source).map { it.value.lowercase() }
+            .filterNot { it.endsWith(".googleapis.com") || it.endsWith(".gstatic.com") || it.endsWith(".android.com") }
+            .distinct().take(100).toList()
+        val ips = Regex("(?<![0-9])(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?![0-9])").findAll(source)
+            .map { it.value }.filter { ip -> ip.split('.').all { it.toIntOrNull()?.let { n -> n in 0..255 } == true } }.distinct().take(100).toList()
+        val ports = Regex("(?i)(?:port|remote|listen|server_port|sshport|sslport|udpport)[\\\"'\\s:=]+([0-9]{1,5})")
+            .findAll(source).mapNotNull { it.groupValues[1].toIntOrNull() }.filter { it in 1..65535 }.distinct().take(80).toList()
+        val payloadHints = Regex("(?i)(?:payload|http\\s*\\/\\s*1\\.[01]|host:\\s*|\\[crlf\\]|\\[lf\\]|\\[split\\]|sni)")
+            .findAll(source).map { it.value }.distinct().take(30).toList()
+        out.append("CANDIDATE NETWORK INDICATORS (not confirmed profiles):\n")
+        out.append("Hostnames (${hosts.size}):\n"); hosts.forEach { out.append(" • $it\n") }
+        out.append("IPv4 addresses (${ips.size}):\n"); ips.forEach { out.append(" • $it\n") }
+        out.append("Context-labelled ports (${ports.size}): ${if (ports.isEmpty()) "none" else ports.joinToString(", ")}\n")
+        out.append("Payload/SNI markers (${payloadHints.size}): ${if (payloadHints.isEmpty()) "none" else payloadHints.joinToString(", ")}\n")
+        val protocols = listOf("OpenVPN", "SSH", "DNSTT", "Hysteria", "VLESS", "VMess", "WebSocket", "SlowDNS", "WireGuard", "UDP", "Trojan")
+            .filter { source.contains(it, true) }
+        out.append("Protocol labels: ${if (protocols.isEmpty()) "none detected" else protocols.distinct().joinToString(", ")}\n")
     }
 
     private fun readEntry(zip: ZipInputStream, limit: Int): ByteArray {
