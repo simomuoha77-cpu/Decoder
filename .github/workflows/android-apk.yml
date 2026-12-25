@@ -27,22 +27,25 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           accept-android-sdk-licenses: false
-          log-accepted-android-sdk-licenses: false
-          packages: ''
 
       - name: Accept Android SDK licenses
+        shell: bash
         run: |
-          set -o pipefail
+          set +o pipefail
           yes | sdkmanager --licenses
 
-      - name: Install required SDK packages
+      - name: Install Android SDK packages
         run: |
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Build Debug APK
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
         working-directory: juan-apk-decode
-        run: |
-          gradle --no-daemon clean assembleDebug
+        run: gradle --no-daemon clean assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
