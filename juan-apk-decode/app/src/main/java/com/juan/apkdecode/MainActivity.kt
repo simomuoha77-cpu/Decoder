@@ -154,8 +154,9 @@ class MainActivity : Activity() {
                 result.append("Format: JSON-like / text (strict JSON parsing failed)\n\n")
             }
         } else result.append("Format: TXT / plain text\n\n")
+        appendStructuredProfiles(result, text)
         appendDetections(result, text)
-        result.append("\nSECURITY: Credential-like values are not printed in this report. Keep original configuration files private.")
+        result.append("\nSECURITY: Credential-like values are hidden in profile output. Keep original configuration files private.")
         return result.toString()
     }
 
@@ -247,7 +248,9 @@ class MainActivity : Activity() {
             names.take(250).forEach { out.append(" • $it\n") }
             if (names.size > 250) out.append(" • ${names.size - 250} more files omitted\n")
 
-            out.append("\nEMBEDDED CONFIGURATION INDICATORS\n")
+            out.append("\nEXTRACTED SERVER PROFILES\n")
+            appendStructuredProfiles(out, strings.toString())
+            out.append("\nEMBEDDED CONFIGURATION INDICATORS (SUPPORTING EVIDENCE ONLY)\n")
             appendDetections(out, strings.toString())
             out.append("\nReadable text scanned: $totalUncompressed bytes\n")
             if (entryErrors.isNotEmpty()) {
@@ -274,6 +277,97 @@ class MainActivity : Activity() {
             output.write(buffer, 0, count)
         }
         return output.toByteArray()
+    }
+
+
+    /** Finds complete JSON objects embedded in text and keeps only objects that look like
+     * server profiles. It deliberately does not turn arbitrary hostnames/JS tokens into profiles. */
+    private fun appendStructuredProfiles(out: StringBuilder, source: String) {
+        val profiles = linkedMapOf<String, JSONObject>()
+        val profileKeys = setOf(
+            "name", "info", "payload", "proxyport", "sni", "defaultproxy", "customproxy",
+            "v2rayconfig", "tunneltype", "bugdns", "uri", "v2rayaddress", "v2rayport",
+            "v2raynetwork", "route", "v2rayhost", "v2ray_is_sni", "v2raysni",
+            "v2rayserverneed", "insecure", "protocol", "host", "server", "port"
+        )
+        val candidates = mutableListOf<JSONObject>()
+        val objectStarts = mutableListOf<Int>()
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for (i in source.indices) {
+            val ch = source[i]
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') quoted = false
+                continue
+            }
+            if (ch == '"') { quoted = true; continue }
+            if (ch == '{') {
+                objectStarts.add(i)
+                depth++
+            } else if (ch == '}' && depth > 0) {
+                depth--
+                val objectStart = objectStarts.removeAt(objectStarts.lastIndex)
+                if (i - objectStart < 300_000) {
+                    val fragment = source.substring(objectStart, i + 1)
+                    try { candidates.add(JSONObject(fragment)) } catch (_: Exception) { }
+                }
+            }
+        }
+        // Also accept a top-level JSON array of profile objects.
+        try {
+            val trimmed = source.trim()
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) if (arr.opt(i) is JSONObject) candidates.add(arr.getJSONObject(i))
+            } else if (trimmed.startsWith("{")) candidates.add(JSONObject(trimmed))
+        } catch (_: Exception) { }
+
+        val expanded = mutableListOf<JSONObject>()
+        candidates.forEach { collectNestedObjects(it, expanded) }
+        for (obj in expanded) {
+            val keys = obj.keys().asSequence().map { it.lowercase() }.toSet()
+            val matched = keys.count { it in profileKeys }
+            val looksLikeProfile = matched >= 3 && (
+                keys.any { it in setOf("name", "tunneltype", "v2rayconfig", "v2rayaddress", "proxyport", "payload") }
+            )
+            if (!looksLikeProfile) continue
+            val name = obj.optString("Name", obj.optString("name", "Profile ${profiles.size + 1}"))
+            val stable = name + "|" + obj.optString("TunnelType") + "|" + obj.optString("V2rayAddress") + "|" + obj.optString("V2rayPort")
+            if (!profiles.containsKey(stable)) profiles[stable] = obj
+        }
+
+        if (profiles.isEmpty()) {
+            out.append("No complete structured server-profile records were found in readable APK/text data.\n")
+            out.append("This does not prove the app has no servers: profiles may be downloaded at runtime, encrypted, or assembled in compiled code.\n")
+            return
+        }
+        out.append("Found ${profiles.size} structured profile record(s). Values below are taken from matching records; missing fields are not guessed.\n")
+        profiles.values.forEachIndexed { index, obj ->
+            val safe = JSONObject()
+            val it = obj.keys()
+            while (it.hasNext()) {
+                val key = it.next()
+                val value = obj.opt(key)
+                val sensitive = isSensitive(key) || key.equals("V2rayConfig", true) || key.equals("DefaultOVPNCert", true)
+                safe.put(key, if (sensitive && value !is Boolean && value != JSONObject.NULL && value.toString().isNotBlank()) "[REDACTED]" else value)
+            }
+            out.append("\nPROFILE ${index + 1}\n")
+            out.append(safe.toString(2)).append('\n')
+        }
+    }
+
+    private fun collectNestedObjects(value: Any?, output: MutableList<JSONObject>) {
+        when (value) {
+            is JSONObject -> {
+                output.add(value)
+                val keys = value.keys()
+                while (keys.hasNext()) collectNestedObjects(value.opt(keys.next()), output)
+            }
+            is JSONArray -> for (i in 0 until value.length()) collectNestedObjects(value.opt(i), output)
+        }
     }
 
     private fun appendDetections(out: StringBuilder, source: String) {
