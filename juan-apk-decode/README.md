@@ -187,3 +187,7 @@ The parser is bounds-checked and retains capped samples for the on-screen report
 4. Let the scan finish, then export any recovered profiles as JSON.
 
 This scans the installed APK package file. It does not inspect another app's private runtime memory or silently capture its network traffic. App-specific online update responses may not be available from static APK analysis.
+
+
+## VPN protocol URI and update-response parsing (v2.11.0)
+Use **IMPORT UPDATE RESPONSE / CONFIG** to select an update response or exported config text file. The parser recognizes common VMess, VLESS, Trojan, Shadowsocks, ShadowsocksR, Hysteria, TUIC, SOCKS and HTTP proxy links, plus OpenVPN and WireGuard text configuration formats. APK scans also inspect recovered text for these link forms. Profiles are exported only when the input actually contains parseable profile data. For authenticated/protected provider updates, export the response through an authorized provider workflow and import that response; JUAN does not bypass app authentication or TLS protections.

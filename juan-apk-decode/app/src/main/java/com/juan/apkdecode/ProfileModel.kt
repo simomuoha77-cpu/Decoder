@@ -11,7 +11,7 @@ import org.json.JSONObject
 object ProfileSchema {
     // Fields that appear on an individual server/profile object.
     val SERVER_FIELDS = listOf(
-        "Name", "Flag", "ServerIPHost", "ServerType", "ServerProtocol",
+        "Name", "Flag", "ServerIPHost", "ServerType", "ServerProtocol", "ServerPort", "URI", "TunnelType",
         "OpenVPNTCPPort", "OpenVPNUdpPort", "SSH_Port", "SSLPort", "isdefUser",
         "OVPNUser", "OVPNPass", "UDP_obfs", "UDP_user", "Default_cert",
         "CustomCertificate", "SlowDNSHost", "SlowDNSKey",
@@ -81,7 +81,7 @@ object ProfileClassifier {
         if (hostValue.isBlank()) missing.add(hostKey ?: "ServerIPHost")
         if (nameValue.isBlank()) missing.add("Name")
         val hasProtocolOrPort = keysLower.any {
-            it in setOf("serverprotocol", "openvpntcpport", "openvpnudpport", "ssh_port", "sslport", "v2rayprotocol", "v2rayproto")
+            it in setOf("serverprotocol", "serverport", "openvpntcpport", "openvpnudpport", "ssh_port", "sslport", "v2rayprotocol", "v2rayproto")
         }
         if (!hasProtocolOrPort) missing.add("protocol/port field")
 

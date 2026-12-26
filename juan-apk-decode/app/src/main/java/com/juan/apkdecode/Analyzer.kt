@@ -105,6 +105,11 @@ private class Aggregates {
      *  beyond the small aggregates below. */
     fun ingestText(entryName: String, text: String) {
         if (text.isEmpty()) return
+        ProfileUriEngine.parseText(text, entryName).forEach { p ->
+            val key = p.fields.optString("URI", p.fields.optString("Name"))
+            val old = profiles[key]
+            if (old == null || (old.status == ProfileStatus.PARTIAL && p.status == ProfileStatus.CONFIRMED)) profiles[key] = p
+        }
         if (rootWrapper == null) rootWrapper = ProfileClassifier.findRootWrapper(text)
         JsonFragmentFinder.findJsonObjects(text).forEach { fragment ->
             try {

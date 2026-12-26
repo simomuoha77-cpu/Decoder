@@ -62,13 +62,13 @@ class MainActivity : Activity() {
             textSize = 25f; setTextColor(Color.WHITE); setTypeface(null, android.graphics.Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Static VPN server configuration extractor  •  APK / TXT / JSON"
+            text = "VPN profile recovery  •  APK / update response / URI / JSON"
             textSize = 13f; setTextColor(Color.rgb(32, 200, 120)); setPadding(0, dp(5), 0, dp(16))
         })
 
         root.addView(actionButton("OPEN APK FILE", "APK"))
         root.addView(actionButton("SCAN INSTALLED APP", "INSTALLED"))
-        root.addView(actionButton("OPEN TXT / JSON CONFIG", "TEXT"))
+        root.addView(actionButton("IMPORT UPDATE RESPONSE / CONFIG", "TEXT"))
 
         includeSensitiveCheck = CheckBox(this).apply {
             text = "Include real credential/key values in exported JSON (off = redacted)"
@@ -372,6 +372,10 @@ class MainActivity : Activity() {
             } catch (_: Exception) {}
         }
         rootWrapper?.optJSONArray("Servers")?.let { ProfileClassifier.walk(it, name, found) }
+        ProfileUriEngine.parseText(text, name).forEach { p ->
+            val key = p.fields.optString("URI", p.fields.optString("Name"))
+            if (!found.containsKey(key)) found[key] = p
+        }
 
         val confirmed = found.values.filter { it.status == ProfileStatus.CONFIRMED }
         val partial = found.values.filter { it.status == ProfileStatus.PARTIAL }

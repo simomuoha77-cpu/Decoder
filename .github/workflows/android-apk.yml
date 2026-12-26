@@ -35,7 +35,7 @@ jobs:
         run: test -f juan-apk-decode/app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: JUAN-APK-DECODE-v2.10.0-debug
+          name: JUAN-APK-DECODE-v2.11.0-debug
           path: juan-apk-decode/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
