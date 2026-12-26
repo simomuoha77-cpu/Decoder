@@ -22,6 +22,30 @@ executes the imported APK — everything here is a read of the archive's bytes.
 | 9. JSON export | `JsonExporter.kt` reproduces the reference schema's field names and root metadata (`Version`, `DefOVPNUser`, etc. when present) exactly, with provenance under a separate `_JuanApkDecodeMeta` key so it never collides with what a VPN client would read. Sensitive-looking fields (passwords, UUIDs, certs, keys) are redacted by default; a checkbox lets the user explicitly include real values, since recovering them is the whole point of the tool. |
 | 5. Profile recognition | `ProfileClassifier.kt` requires at least 3 schema fields **and** a recognised host field before anything is treated as a profile at all, then separately classifies CONFIRMED (has name + host + a protocol/port field) vs PARTIAL (missing one of those) — a bare IP/hostname found in text never becomes a profile on its own. |
 
+## Crash visibility (v2.1.0)
+
+A prior build could run through a full scan and then crash/exit instead of showing results.
+Without a device log to diagnose the exact cause, this build is hardened so that **no future
+crash is silent**:
+
+- The scan's `catch` blocks now catch `Throwable`, not just `Exception` — an `OutOfMemoryError`
+  or `StackOverflowError` (both plausible on a very large or adversarial APK) is now caught and
+  shown on-screen instead of killing the process.
+- The code that displays the finished result is itself wrapped in a `try`/`catch`, since a crash
+  while *showing* the result is just as bad as a crash while producing it.
+- A process-wide uncaught-exception handler (`CrashLog.kt`) writes the full stack trace to a file
+  in app-private storage before any crash. If the app still dies some other way, that file is
+  shown at the very top of the screen the next time the app opens — "THE APP CRASHED LAST TIME IT
+  RAN" followed by the exact exception and stack trace. **Please copy and send that text** if you
+  hit a crash again; it replaces guessing at the cause from here.
+- The on-screen report (not the JSON export) is now capped at 250 rendered profiles and 400,000
+  characters, since handing a multi-megabyte string to a single `TextView` was a second plausible
+  cause of exactly this symptom (slow to lay out, or memory-heavy) on an APK that happens to carry
+  a very large number of recovered entries.
+- `ProfileClassifier` now caps the number of distinct profiles it collects at 4000 as a backstop,
+  so a decoded/duplicated blob that looks like thousands of near-identical "profiles" can't drive
+  memory and CPU use without bound.
+
 ## Honest limitations (please read before trusting a "no profiles found" result)
 
 - **DEX analysis is string-pool extraction, not bytecode data-flow analysis.** If a server list is built at runtime (e.g. decrypted from an asset, or fetched and then assembled field-by-field in code), this tool will not reconstruct it. It will, however, usually still see the decrypted/decompressed result once it lands as a JSON-ish string somewhere.

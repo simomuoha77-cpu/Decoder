@@ -36,9 +36,17 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         window.statusBarColor = Color.rgb(8, 11, 9)
         window.navigationBarColor = Color.rgb(8, 11, 9)
         buildUi()
+        CrashLog.readAndClear(this)?.let { crash ->
+            val shown = "*** THE APP CRASHED LAST TIME IT RAN ***\n" +
+                "Please copy this and share it so the cause can be fixed:\n\n$crash\n" +
+                "----------------------------------------\n\n$latestReportText"
+            latestReportText = shown
+            output.text = shown
+        }
     }
 
     private fun buildUi() {
@@ -181,22 +189,40 @@ class MainActivity : Activity() {
                 val result = Analyzer.analyze(this, uri, name, listener)
                 val exportJson = JsonExporter.build(result, includeSensitive)
                 val report = ReportFormatter.format(result)
-                runOnUiThread {
-                    lastExportJson = exportJson
-                    latestReportText = report
-                    output.text = report
-                    setScanningUi(false)
-                }
-            } catch (e: Exception) {
-                val message = "Analysis could not be completed.\n${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}"
-                runOnUiThread {
-                    latestReportText = message
-                    output.text = message
-                    setScanningUi(false)
-                }
+                showResult(exportJson, report)
+            } catch (t: Throwable) {
+                // Throwable, not Exception: an OutOfMemoryError or StackOverflowError from
+                // scanning a large/adversarial APK must still produce a visible message instead
+                // of silently killing the app.
+                CrashLog.write(this, t)
+                showResult(null, crashMessage(t))
             }
         }.start()
     }
+
+    /** Posts the finished scan result to the UI thread, itself defensively wrapped: a failure
+     *  while formatting/displaying the result must not crash the whole app either. */
+    private fun showResult(exportJson: JSONObject?, report: String) {
+        runOnUiThread {
+            try {
+                if (exportJson != null) lastExportJson = exportJson
+                latestReportText = report
+                output.text = report
+                setScanningUi(false)
+            } catch (t: Throwable) {
+                CrashLog.write(this, t)
+                val message = "Scan finished but the result could not be displayed.\n${crashMessage(t)}"
+                try {
+                    output.text = message
+                    setScanningUi(false)
+                } catch (_: Throwable) { /* at this point there is nothing more we can safely do */ }
+            }
+        }
+    }
+
+    private fun crashMessage(t: Throwable): String =
+        "Analysis could not be completed.\n${t.javaClass.name}: ${t.message ?: "(no message)"}\n" +
+            (t.stackTrace.take(8).joinToString("\n") { "  at $it" })
 
     private fun setScanningUi(running: Boolean) {
         scanRunning = running
@@ -215,10 +241,17 @@ class MainActivity : Activity() {
                 val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: error("Cannot open selected file")
                 analyzeConfigText(text, name, includeSensitive)
-            } catch (e: Exception) {
-                "Analysis could not be completed.\n${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}"
+            } catch (t: Throwable) {
+                CrashLog.write(this, t)
+                crashMessage(t)
             }
-            runOnUiThread { output.text = report }
+            runOnUiThread {
+                try {
+                    output.text = report
+                } catch (t: Throwable) {
+                    CrashLog.write(this, t)
+                }
+            }
         }.start()
     }
 
@@ -252,16 +285,19 @@ class MainActivity : Activity() {
         sb.append("File: $name\nSize: ${text.length} characters\n\n")
         sb.append(if (rootWrapper != null) "Root configuration document recognised (matches reference schema wrapper).\n\n" else "")
         sb.append("CONFIRMED PROFILES (${confirmed.size}):\n")
-        confirmed.forEach { p -> sb.append(" • ").append(p.fields.optString("Name", "(unnamed)")).append("  ")
+        confirmed.take(300).forEach { p -> sb.append(" • ").append(p.fields.optString("Name", "(unnamed)")).append("  ")
             .append(p.fields.optString("ServerIPHost", p.fields.optString("SlowDNSHost", ""))).append('\n') }
+        if (confirmed.size > 300) sb.append(" … ${confirmed.size - 300} more — see the JSON export\n")
         sb.append("\nPARTIAL PROFILES (${partial.size}):\n")
-        partial.forEach { p -> sb.append(" • ").append(p.fields.optString("Name", "(unnamed)"))
+        partial.take(300).forEach { p -> sb.append(" • ").append(p.fields.optString("Name", "(unnamed)"))
             .append(" — missing: ").append(p.missingFields.joinToString(", ")).append('\n') }
+        if (partial.size > 300) sb.append(" … ${partial.size - 300} more — see the JSON export\n")
         if (confirmed.isEmpty() && partial.isEmpty()) {
             sb.append("No recognised server-profile objects found in this file.\n")
         }
         sb.append("\nUse EXPORT SERVER PROFILES to save the recovered JSON.\n")
-        return sb.toString()
+        val text2 = sb.toString()
+        return if (text2.length > 400_000) text2.substring(0, 400_000) + "\n…[truncated]" else text2
     }
 
     private fun displayName(uri: Uri): String =

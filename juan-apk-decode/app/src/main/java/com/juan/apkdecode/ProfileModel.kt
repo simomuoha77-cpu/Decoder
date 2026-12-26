@@ -92,8 +92,15 @@ object ProfileClassifier {
         return RecoveredProfile(status, copy, missing, reason, sourceHint)
     }
 
+    // A defensive cap: if an embedded or decoded blob produces an implausible number of distinct
+    // "profiles" (most likely overlapping/duplicated template text rather than real distinct
+    // servers), stop growing the result set rather than let memory and later JSON/report
+    // building scale without bound.
+    private const val MAX_PROFILES = 4000
+
     /** Recursively walks a JSON value, classifying every object encountered. */
     fun walk(value: Any?, sourceHint: String, out: MutableMap<String, RecoveredProfile>) {
+        if (out.size >= MAX_PROFILES) return
         when (value) {
             is JSONObject -> {
                 classify(value, sourceHint)?.let { profile ->

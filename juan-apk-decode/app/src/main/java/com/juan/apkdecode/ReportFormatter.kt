@@ -3,7 +3,24 @@ package com.juan.apkdecode
 /** Builds the human-readable, sectioned results screen text (spec section 8). */
 object ReportFormatter {
 
+    // Rendering every recovered profile in full, with no cap, is how a very large or heavily
+    // duplicated recovery (hundreds+ of entries) turns into a multi-megabyte string handed to a
+    // single TextView — slow to lay out at best, and a plausible source of an OutOfMemoryError
+    // or an ANR that looks like a crash at worst. The on-screen report is capped; the JSON
+    // export (JsonExporter) is not limited this way, since that file is the actual deliverable.
+    private const val MAX_RENDERED_PROFILES = 250
+    private const val MAX_REPORT_CHARS = 400_000
+
     fun format(r: AnalysisResult): String {
+        val text = formatUncapped(r)
+        return if (text.length > MAX_REPORT_CHARS) {
+            text.substring(0, MAX_REPORT_CHARS) +
+                "\n\n…[report truncated at ${MAX_REPORT_CHARS / 1000}k characters to keep the app responsive — " +
+                "the exported JSON is not truncated]"
+        } else text
+    }
+
+    private fun formatUncapped(r: AnalysisResult): String {
         val sb = StringBuilder()
         sb.append("JUAN APK DECODE — STATIC SERVER CONFIGURATION ANALYSIS\n")
         sb.append("========================================================\n")
@@ -23,7 +40,7 @@ object ReportFormatter {
         if (r.confirmed.isEmpty()) {
             sb.append("None recovered.\n")
         } else {
-            r.confirmed.forEachIndexed { i, p ->
+            r.confirmed.asSequence().take(MAX_RENDERED_PROFILES).forEachIndexed { i, p ->
                 val f = p.fields
                 sb.append("${i + 1}. ${f.optString("Name", "(unnamed)")}\n")
                 sb.append("   Protocol: ${f.optString("ServerProtocol", "-")}\n")
@@ -37,19 +54,23 @@ object ReportFormatter {
                 sb.append("   Other recovered fields: ${otherFields.joinToString(", ")}\n")
                 sb.append("   Source: ${p.sourceHint}\n\n")
             }
+            if (r.confirmed.size > MAX_RENDERED_PROFILES)
+                sb.append("… ${r.confirmed.size - MAX_RENDERED_PROFILES} more confirmed profile(s) not shown here — see the JSON export for all of them.\n\n")
         }
 
         sb.append("PARTIAL PROFILES (${r.partial.size})\n-------------------------------\n")
         if (r.partial.isEmpty()) {
             sb.append("None.\n")
         } else {
-            r.partial.forEachIndexed { i, p ->
+            r.partial.asSequence().take(MAX_RENDERED_PROFILES).forEachIndexed { i, p ->
                 sb.append("${i + 1}. ${p.fields.optString("Name", "(unnamed)")}\n")
                 sb.append("   Recovered fields: ${p.fields.keys().asSequence().toList().joinToString(", ")}\n")
                 sb.append("   Missing: ${p.missingFields.joinToString(", ")}\n")
                 sb.append("   Reason incomplete: ${p.reason ?: "unspecified"}\n")
                 sb.append("   Source: ${p.sourceHint}\n\n")
             }
+            if (r.partial.size > MAX_RENDERED_PROFILES)
+                sb.append("… ${r.partial.size - MAX_RENDERED_PROFILES} more partial profile(s) not shown here — see the JSON export for all of them.\n\n")
         }
 
         sb.append("CONFIGURATION REFERENCES (${r.remoteConfigRefs.size})\n---------------------------------------\n")
