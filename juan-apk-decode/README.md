@@ -22,6 +22,27 @@ executes the imported APK — everything here is a read of the archive's bytes.
 | 9. JSON export | `JsonExporter.kt` reproduces the reference schema's field names and root metadata (`Version`, `DefOVPNUser`, etc. when present) exactly, with provenance under a separate `_JuanApkDecodeMeta` key so it never collides with what a VPN client would read. Sensitive-looking fields (passwords, UUIDs, certs, keys) are redacted by default; a checkbox lets the user explicitly include real values, since recovering them is the whole point of the tool. |
 | 5. Profile recognition | `ProfileClassifier.kt` requires at least 3 schema fields **and** a recognised host field before anything is treated as a profile at all, then separately classifies CONFIRMED (has name + host + a protocol/port field) vs PARTIAL (missing one of those) — a bare IP/hostname found in text never becomes a profile on its own. |
 
+## Memory fix (v2.2.0) — the actual cause of the OutOfMemoryError
+
+v2.1.0's crash log was the diagnostic that found this: `OutOfMemoryError` inside
+`StringBuilder.append`, on a real scan (1039 archive entries). The root cause was architectural,
+not a size tweak: the analyzer kept every single entry's extracted text in a list for the whole
+scan, and *then*, after the loop, concatenated all of that again into one more giant
+`StringBuilder` for the hostname/IP/remote-config pass. On an APK with hundreds of resource and
+native-library entries that's multiple full copies of a potentially huge amount of text alive at
+once — an easy way to exceed a phone's ~192MB app heap.
+
+Fixed by changing the shape of the pipeline, not just the limits:
+- Each entry's extracted text is now scanned (for JSON profiles, hostnames, IPs, ports, protocols,
+  remote-config references) and then immediately discarded — nothing keeps the raw text around
+  after that entry is done. Only small, already-deduplicated result sets survive between entries.
+- Database rows are walked directly as JSON objects instead of being serialized to text and
+  re-parsed.
+- Per-entry read caps were lowered (DEX 48MB→16MB, other entries 10MB→3MB, nested-archive entries
+  4MB→2MB) — a dex string pool decodes into roughly double its byte size once it's Java `String`
+  objects, so the old caps left very little headroom.
+- `android:largeHeap="true"` was added as a second line of defence, not the fix itself.
+
 ## Crash visibility (v2.1.0)
 
 A prior build could run through a full scan and then crash/exit instead of showing results.

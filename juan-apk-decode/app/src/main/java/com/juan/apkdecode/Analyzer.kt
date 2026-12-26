@@ -57,14 +57,94 @@ class AnalysisResult(
 )
 
 /**
+ * Accumulates findings across every archive entry WITHOUT ever retaining an entry's extracted
+ * text once it has been scanned. An earlier version of this analyzer kept every entry's text in
+ * a list, and then concatenated all of it a second time into one giant StringBuilder afterwards
+ * for the hostname/IP/remote-config pass. On a real APK with hundreds of resource/native-library
+ * entries, that meant holding (per-entry text) + (a second full copy) + (the growing StringBuilder
+ * itself re-allocating as it grows) in memory simultaneously — comfortably enough to exhaust a
+ * phone's ~192MB app heap with an OutOfMemoryError, which is exactly what happened. Each entry's
+ * text is now processed and thrown away immediately: only small, capped result sets survive.
+ */
+private class Aggregates {
+    val profiles = LinkedHashMap<String, RecoveredProfile>()
+    var rootWrapper: JSONObject? = null
+    private val remoteRefsMap = LinkedHashMap<String, RemoteConfigReference>()
+    private val hostsSet = LinkedHashSet<String>()
+    private val ipsSet = LinkedHashSet<String>()
+    private val portsSet = LinkedHashSet<Int>()
+    private val protocolsSet = LinkedHashSet<String>()
+
+    companion object {
+        private const val MAX_INDICATORS = 150
+        private const val MAX_REFS = 200
+    }
+
+    /** Scans one entry's extracted text for everything this analyzer looks for, then lets the
+     *  text (and any fragments cut from it) be garbage-collected — nothing from it is retained
+     *  beyond the small aggregates below. */
+    fun ingestText(entryName: String, text: String) {
+        if (text.isEmpty()) return
+        if (rootWrapper == null) rootWrapper = ProfileClassifier.findRootWrapper(text)
+        JsonFragmentFinder.findJsonObjects(text).forEach { fragment ->
+            try {
+                val parsed = if (fragment.trim().startsWith("[")) JSONArray(fragment) else JSONObject(fragment)
+                ProfileClassifier.walk(parsed, entryName, profiles)
+            } catch (_: Exception) { /* not actually valid JSON once isolated; skip */ }
+        }
+        if (remoteRefsMap.size < MAX_REFS) {
+            RemoteConfigEngine.findReferences(text).forEach { ref ->
+                if (remoteRefsMap.size < MAX_REFS) remoteRefsMap.putIfAbsent(ref.value, ref)
+            }
+        }
+        if (hostsSet.size < MAX_INDICATORS) {
+            for (h in CandidateIndicators.hosts(text)) {
+                if (hostsSet.size >= MAX_INDICATORS) break
+                hostsSet.add(h)
+            }
+        }
+        if (ipsSet.size < MAX_INDICATORS) {
+            for (ip in CandidateIndicators.ips(text)) {
+                if (ipsSet.size >= MAX_INDICATORS) break
+                ipsSet.add(ip)
+            }
+        }
+        if (portsSet.size < MAX_INDICATORS) {
+            for (p in CandidateIndicators.ports(text)) {
+                if (portsSet.size >= MAX_INDICATORS) break
+                portsSet.add(p)
+            }
+        }
+        for (proto in CandidateIndicators.protocols(text)) protocolsSet.add(proto)
+    }
+
+    /** Same as [ingestText] but for data already parsed as JSON (e.g. database rows) — skips a
+     *  pointless stringify-then-reparse round trip. */
+    fun ingestJson(sourceHint: String, value: Any?) {
+        ProfileClassifier.walk(value, sourceHint, profiles)
+    }
+
+    fun hosts() = hostsSet.toList()
+    fun ips() = ipsSet.toList()
+    fun ports() = portsSet.toList()
+    fun protocols() = protocolsSet.toList()
+    fun remoteRefs() = remoteRefsMap.values.toList()
+}
+
+/**
  * The analysis engines (A–H from the spec), run against one APK file. Each "engine" below is a
  * clearly separated pass; a failure in one does not stop the others. Nothing here installs or
  * executes the APK: entries are only read as bytes.
  */
 object Analyzer {
 
-    private const val MAX_ENTRY_BYTES_DEX = 48 * 1024 * 1024
-    private const val MAX_ENTRY_BYTES_DEFAULT = 10 * 1024 * 1024
+    // Kept well under a typical phone's default app heap (often ~192MB) with headroom for the
+    // rest of the pipeline. A DEX file's *string pool* is what's actually read into memory as
+    // Java strings (roughly 2 bytes/char), so even 16MB of source bytes can become well over
+    // 16MB of String objects — these caps intentionally stay conservative.
+    private const val MAX_ENTRY_BYTES_DEX = 16 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES_DEFAULT = 3 * 1024 * 1024
+    private const val MAX_NESTED_ENTRY_BYTES = 2 * 1024 * 1024
     private const val MAX_NESTED_ENTRIES = 500
     private const val MAX_COMPRESSION_RATIO = 300 // guards against a crafted entry claiming an
     // enormous uncompressed size for a tiny compressed one (a "zip-bomb" style entry).
@@ -91,7 +171,7 @@ object Analyzer {
                 // heavily repackaged manifest). Package identity is simply left unknown.
             }
 
-            val sourcesForProfileSearch = mutableListOf<Pair<String, String>>() // entryName -> text
+            val agg = Aggregates()
             val entryNames = mutableListOf<String>()
             val failures = mutableListOf<String>()
             val dbResults = mutableListOf<DbInspectionResult>()
@@ -116,7 +196,9 @@ object Analyzer {
                                 else -> "Archive engine"
                             },
                             currentFile = entry.name, processed = index, total = total,
-                            confirmed = 0, partial = 0, failed = failures.size
+                            confirmed = agg.profiles.values.count { it.status == ProfileStatus.CONFIRMED },
+                            partial = agg.profiles.values.count { it.status == ProfileStatus.PARTIAL },
+                            failed = failures.size
                         )
                     )
                     try {
@@ -130,32 +212,31 @@ object Analyzer {
                         val bytes = apk.getInputStream(entry).use { readBounded(it, limit) }
                         if (bytes == null) { skippedLarge++; continue }
                         scannedBytes += bytes.size
-                        if (isDex) {
-                            dexCount++
-                            val strings = DexEngine.extractStrings(bytes)
-                            sourcesForProfileSearch.add(entry.name to strings.joinToString("\n"))
-                        } else if (entry.name.endsWith(".zip", true) || entry.name.endsWith(".jar", true) || entry.name.endsWith(".apk", true)) {
-                            val nested = scanNestedArchive(bytes, listener)
-                            if (nested.isNotBlank()) sourcesForProfileSearch.add(entry.name to nested)
-                        } else if (DbEngine.looksLikeSqlite(bytes)) {
-                            val result = DbEngine.inspect(bytes, context.cacheDir, entry.name)
-                            if (result != null) {
-                                dbResults.add(result)
-                                if (result.rows.isNotEmpty()) {
-                                    val arr = JSONArray()
-                                    result.rows.forEach { arr.put(it) }
-                                    sourcesForProfileSearch.add(entry.name to arr.toString())
+                        when {
+                            isDex -> {
+                                dexCount++
+                                agg.ingestText(entry.name, DexEngine.extractStrings(bytes).joinToString("\n"))
+                            }
+                            entry.name.endsWith(".zip", true) || entry.name.endsWith(".jar", true) || entry.name.endsWith(".apk", true) -> {
+                                scanNestedArchive(bytes, listener) { nestedText -> agg.ingestText(entry.name, nestedText) }
+                            }
+                            DbEngine.looksLikeSqlite(bytes) -> {
+                                val result = DbEngine.inspect(bytes, context.cacheDir, entry.name)
+                                if (result != null) {
+                                    dbResults.add(result)
+                                    result.rows.forEach { row -> agg.ingestJson(entry.name, row) }
                                 }
                             }
-                        } else {
-                            val textCandidates = StringBuilder()
-                            val decoded = decodeCandidate(bytes)
-                            if (decoded.isNotBlank()) textCandidates.append(decoded).append('\n')
-                            val printable = PrintableStringEngine.extract(bytes)
-                            if (printable.isNotBlank()) textCandidates.append(printable).append('\n')
-                            val encodedFinds = EncodingEngine.findEncodedPayloads(printable)
-                            if (encodedFinds.isNotBlank()) textCandidates.append(encodedFinds)
-                            if (textCandidates.isNotBlank()) sourcesForProfileSearch.add(entry.name to textCandidates.toString())
+                            else -> {
+                                val decoded = decodeCandidate(bytes)
+                                if (decoded.isNotBlank()) agg.ingestText(entry.name, decoded)
+                                val printable = PrintableStringEngine.extract(bytes)
+                                if (printable.isNotBlank()) {
+                                    agg.ingestText(entry.name, printable)
+                                    val encodedFinds = EncodingEngine.findEncodedPayloads(printable)
+                                    if (encodedFinds.isNotBlank()) agg.ingestText(entry.name, encodedFinds)
+                                }
+                            }
                         }
                     } catch (e: ZipException) {
                         failures.add("${entry.name}: ${e.javaClass.simpleName} (unsupported or corrupt compression)")
@@ -166,37 +247,23 @@ object Analyzer {
             }
 
             listener.onProgress(
-                ScanProgress("Classifying results", "", entryNames.size, entryNames.size, 0, 0, failures.size)
+                ScanProgress(
+                    "Classifying results", "", entryNames.size, entryNames.size,
+                    agg.profiles.values.count { it.status == ProfileStatus.CONFIRMED },
+                    agg.profiles.values.count { it.status == ProfileStatus.PARTIAL },
+                    failures.size
+                )
             )
 
-            val found = LinkedHashMap<String, RecoveredProfile>()
-            var rootWrapper: JSONObject? = null
-            val allTextJoined = StringBuilder()
-            for ((entryName, text) in sourcesForProfileSearch) {
-                allTextJoined.append(text).append('\n')
-                if (rootWrapper == null) rootWrapper = ProfileClassifier.findRootWrapper(text)
-                JsonFragmentFinder.findJsonObjects(text).forEach { fragment ->
-                    try {
-                        val parsed = if (fragment.trim().startsWith("[")) JSONArray(fragment) else JSONObject(fragment)
-                        ProfileClassifier.walk(parsed, entryName, found)
-                    } catch (_: Exception) { /* not actually valid JSON once isolated; skip */ }
-                }
-            }
             // Also walk the root wrapper's own Servers array explicitly (covers the case where
             // the whole document round-trips but a sub-array wasn't reached by brace-matching).
-            rootWrapper?.optJSONArray("Servers")?.let { arr ->
-                ProfileClassifier.walk(arr, "root configuration document", found)
+            agg.rootWrapper?.optJSONArray("Servers")?.let { arr ->
+                agg.ingestJson("root configuration document", arr)
             }
 
-            val confirmed = found.values.filter { it.status == ProfileStatus.CONFIRMED }
-            val partial = found.values.filter { it.status == ProfileStatus.PARTIAL }
-
-            val allText = allTextJoined.toString()
-            val remoteRefs = RemoteConfigEngine.findReferences(allText)
-            val hosts = CandidateIndicators.hosts(allText)
-            val ips = CandidateIndicators.ips(allText)
-            val ports = CandidateIndicators.ports(allText)
-            val protocols = CandidateIndicators.protocols(allText)
+            val confirmed = agg.profiles.values.filter { it.status == ProfileStatus.CONFIRMED }
+            val partial = agg.profiles.values.filter { it.status == ProfileStatus.PARTIAL }
+            val remoteRefs = agg.remoteRefs()
 
             val unsupportedNotes = mutableListOf<String>()
             if (dexCount == 0) unsupportedNotes.add("No classes.dex entries were found or readable; DEX-based evidence is unavailable for this APK.")
@@ -216,9 +283,10 @@ object Analyzer {
                 packageName = packageName, versionName = versionName, versionCode = versionCode,
                 entryCount = entryNames.size, dexCount = dexCount, bytesScanned = scannedBytes,
                 entriesFailed = failures, entriesSkippedOversize = skippedLarge, wasCancelled = cancelled,
-                confirmed = confirmed, partial = partial, rootWrapper = rootWrapper,
+                confirmed = confirmed, partial = partial, rootWrapper = agg.rootWrapper,
                 remoteConfigRefs = remoteRefs, dbResults = dbResults,
-                candidateHosts = hosts, candidateIps = ips, candidatePorts = ports, protocolLabels = protocols,
+                candidateHosts = agg.hosts(), candidateIps = agg.ips(), candidatePorts = agg.ports(),
+                protocolLabels = agg.protocols(),
                 unsupportedNotes = unsupportedNotes
             )
         } finally {
@@ -226,8 +294,9 @@ object Analyzer {
         }
     }
 
-    private fun scanNestedArchive(bytes: ByteArray, listener: ScanListener): String {
-        val found = StringBuilder()
+    /** Streams each nested entry's extracted text to [onText] immediately rather than building
+     *  and returning one large accumulated string. */
+    private fun scanNestedArchive(bytes: ByteArray, listener: ScanListener, onText: (String) -> Unit) {
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { nested ->
                 var entry = nested.nextEntry
@@ -236,14 +305,15 @@ object Analyzer {
                     if (listener.isCancelled()) break
                     if (!entry.isDirectory) {
                         try {
-                            val content = readBounded(nested, 4 * 1024 * 1024)
+                            val content = readBounded(nested, MAX_NESTED_ENTRY_BYTES)
                             if (content != null) {
-                                if (entry.name.matches(Regex("classes(\\d*)\\.dex")))
-                                    found.append(DexEngine.extractStrings(content).joinToString("\n")).append('\n')
-                                else {
-                                    found.append(PrintableStringEngine.extract(content)).append('\n')
+                                if (entry.name.matches(Regex("classes(\\d*)\\.dex"))) {
+                                    onText(DexEngine.extractStrings(content).joinToString("\n"))
+                                } else {
+                                    val printable = PrintableStringEngine.extract(content)
+                                    if (printable.isNotBlank()) onText(printable)
                                     val decoded = decodeCandidate(content)
-                                    if (decoded.isNotBlank()) found.append(decoded).append('\n')
+                                    if (decoded.isNotBlank()) onText(decoded)
                                 }
                             }
                         } catch (_: Exception) { /* only this nested entry is skipped */ }
@@ -253,11 +323,10 @@ object Analyzer {
                 }
             }
         } catch (_: Exception) { /* not a readable nested ZIP/JAR/APK */ }
-        return found.toString()
     }
 
     private fun readBounded(input: java.io.InputStream, limit: Int): ByteArray? {
-        val out = ByteArrayOutputStream()
+        val out = ByteArrayOutputStream(minOf(limit, 65536))
         val buf = ByteArray(16384)
         var total = 0
         while (true) {
