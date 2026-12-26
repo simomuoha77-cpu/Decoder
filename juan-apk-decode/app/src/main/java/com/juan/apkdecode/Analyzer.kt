@@ -170,11 +170,27 @@ object Analyzer {
     private const val MAX_COMPRESSION_RATIO = 300 // guards against a crafted entry claiming an
     // enormous uncompressed size for a tiny compressed one (a "zip-bomb" style entry).
 
-    fun analyze(context: Context, uri: Uri, displayName: String, listener: ScanListener): AnalysisResult {
+    fun analyze(context: Context, uri: Uri, displayName: String, listener: ScanListener): AnalysisResult =
+        analyzeFromStream(context, displayName, listener) {
+            context.contentResolver.openInputStream(uri) ?: error("Cannot open the selected APK")
+        }
+
+    /** Scans an APK already installed on this device, using its readable source APK path. */
+    fun analyzeInstalledFile(context: Context, apkFile: File, displayName: String, listener: ScanListener): AnalysisResult {
+        require(apkFile.isFile && apkFile.canRead()) { "Installed APK file is not readable" }
+        return analyzeFromStream(context, displayName, listener) { apkFile.inputStream() }
+    }
+
+    private fun analyzeFromStream(
+        context: Context,
+        displayName: String,
+        listener: ScanListener,
+        openInput: () -> java.io.InputStream
+    ): AnalysisResult {
         val temp = File(context.cacheDir, "inspect-${System.currentTimeMillis()}.apk")
-        context.contentResolver.openInputStream(uri)?.use { input ->
+        openInput().use { input ->
             temp.outputStream().use { input.copyTo(it) }
-        } ?: error("Cannot open the selected APK")
+        }
 
         try {
             var packageName: String? = null

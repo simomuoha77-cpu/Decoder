@@ -3,6 +3,7 @@ package com.juan.apkdecode
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
         })
 
         root.addView(actionButton("OPEN APK FILE", "APK"))
+        root.addView(actionButton("SCAN INSTALLED APP", "INSTALLED"))
         root.addView(actionButton("OPEN TXT / JSON CONFIG", "TEXT"))
 
         includeSensitiveCheck = CheckBox(this).apply {
@@ -119,6 +121,7 @@ class MainActivity : Activity() {
         text = label; setTextColor(Color.BLACK); setBackgroundColor(Color.rgb(32, 200, 120))
         setOnClickListener {
             if (scanRunning) { Toast.makeText(this@MainActivity, "A scan is already running", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+            if (type == "INSTALLED") { showInstalledApps(); return@setOnClickListener }
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 this.type = if (type == "APK") "application/vnd.android.package-archive" else "*/*"
@@ -170,37 +173,67 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- APK scan ----
 
     private fun runApkScan(uri: Uri, name: String) {
+        startApkScan(name) { listener -> Analyzer.analyze(this, uri, name, listener) }
+    }
+
+    private fun runInstalledApkScan(apkPath: String, name: String) {
+        val file = java.io.File(apkPath)
+        startApkScan(name) { listener -> Analyzer.analyzeInstalledFile(this, file, name, listener) }
+    }
+
+    private fun showInstalledApps() {
+        try {
+            val pm = packageManager
+            val apps = pm.getInstalledApplications(0)
+                .filter { it.packageName != packageName && it.sourceDir.isNotBlank() }
+                .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+            if (apps.isEmpty()) {
+                Toast.makeText(this, "No installed applications were found.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val labels = apps.map { "${pm.getApplicationLabel(it)}  (${it.packageName})" }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("Select installed app to scan")
+                .setItems(labels) { _, which ->
+                    val selected = apps[which]
+                    val label = pm.getApplicationLabel(selected).toString()
+                    runInstalledApkScan(selected.sourceDir, "$label.apk")
+                }
+                .setNegativeButton("CANCEL", null)
+                .show()
+        } catch (t: Throwable) {
+            Toast.makeText(this, "Could not list installed apps: ${t.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startApkScan(name: String, analyze: (ScanListener) -> AnalysisResult) {
         scanCancelled.set(false)
         scanRunning = true
         setScanningUi(true)
         output.text = "Starting analysis of $name …"
-        val includeSensitive = includeSensitiveCheck.isChecked // read on the UI thread before the worker starts
+        val includeSensitive = includeSensitiveCheck.isChecked
         Thread {
             val listener = object : ScanListener {
                 override fun onProgress(p: ScanProgress) {
                     runOnUiThread {
                         progressBar.progress = p.percent
-                        progressLabel.text = "${p.engine} — ${p.currentFile.ifBlank { "…" }}\n" +
+                        progressLabel.text = "${p.engine} — ${p.currentFile.ifBlank { "…" }}\\n" +
                             "${p.processed}/${p.total} entries (${p.percent}%)  •  confirmed ${p.confirmed}  •  partial ${p.partial}  •  failed ${p.failed}"
                     }
                 }
                 override fun isCancelled(): Boolean = scanCancelled.get()
             }
             try {
-                val result = Analyzer.analyze(this, uri, name, listener)
+                val result = analyze(listener)
                 val exportJson = JsonExporter.build(result, includeSensitive)
                 val report = ReportFormatter.format(result)
                 offerAutomaticOnlineUpdate(result, exportJson, report, includeSensitive)
             } catch (t: Throwable) {
-                // Throwable, not Exception: an OutOfMemoryError or StackOverflowError from
-                // scanning a large/adversarial APK must still produce a visible message instead
-                // of silently killing the app.
                 CrashLog.write(this, t)
                 showResult(null, crashMessage(t))
             }
         }.start()
     }
-
 
     /** Offer one-tap retrieval for discovered public HTTPS config documents; no URL typing is required. */
     private fun offerAutomaticOnlineUpdate(

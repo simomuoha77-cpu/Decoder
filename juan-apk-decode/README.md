@@ -178,3 +178,12 @@ This is not a universal VPN backend client: authenticated APIs, SDK-mediated ser
 This release adds read-only parsing of the standard DEX header, string/type/prototype/method/class tables, and encoded class-data method declarations. Reports include class descriptors, method names/prototypes, access flags, native-method declarations, and protocol/API keyword evidence. Native DEX declarations are compared against exported `Java_*` symbols in APK ELF libraries using JNI name mangling; matches are exact exported-symbol candidates, while `RegisterNatives`, stripped symbols, and runtime-loaded libraries remain outside static proof.
 
 The parser is bounds-checked and retains capped samples for the on-screen report/export while still counting all parsed classes and methods. It does **not** yet disassemble or decompile method instruction bodies, resolve full call graphs, emulate encryption, or reconstruct runtime-generated configuration. Protocol labels are evidence indicators, not proof that a connection is actually established.
+
+
+## Scan an app that is already installed (v2.10.0)
+1. Install and open JUAN APK DECODE.
+2. Tap **SCAN INSTALLED APP**.
+3. Select the VPN/app from the installed-app list.
+4. Let the scan finish, then export any recovered profiles as JSON.
+
+This scans the installed APK package file. It does not inspect another app's private runtime memory or silently capture its network traffic. App-specific online update responses may not be available from static APK analysis.
