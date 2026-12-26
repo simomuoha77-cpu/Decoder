@@ -35,6 +35,10 @@ object ReportFormatter {
         sb.append("Entries skipped (oversized): ${r.entriesSkippedOversize}\n")
         if (r.wasCancelled) sb.append("\n*** SCAN CANCELLED BY USER — results below are partial. ***\n")
         sb.append("\n")
+        sb.append("AUTOMATIC CONFIGURATION SOURCE DISCOVERY\n")
+        sb.append("-----------------------------------------\n")
+        sb.append("Static discovery runs automatically during APK import. Discovered endpoints are classified below.\n")
+        sb.append("No endpoint is contacted merely because its URL appears in an APK; online retrieval requires a verified, authorized service and supported access method.\n\n")
 
         if (r.oversizeEntryDetails.isNotEmpty()) {
             sb.append("ENTRIES SKIPPED AS OVERSIZED (not scanned at all — worth checking by hand)\n")
@@ -113,7 +117,7 @@ object ReportFormatter {
         if (r.remoteConfigRefs.isEmpty()) {
             sb.append("No remote configuration endpoints detected.\n")
         } else {
-            sb.append("These are endpoints the app may contact for its server list; they are NOT confirmed VPN server profiles.\n")
+            sb.append("These are discovered URL/SDK references. Only entries explicitly classified as configuration candidates may relate to a server list; none are confirmed VPN server profiles.\n")
             r.remoteConfigRefs.forEach { sb.append(" • [${it.kind}] ${it.value}\n") }
         }
         sb.append("\n")

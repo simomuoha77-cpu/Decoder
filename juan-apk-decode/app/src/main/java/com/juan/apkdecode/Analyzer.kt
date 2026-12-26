@@ -159,10 +159,9 @@ object Analyzer {
     // rest of the pipeline. A DEX file's *string pool* is what's actually read into memory as
     // Java strings (roughly 2 bytes/char), so even 16MB of source bytes can become well over
     // 16MB of String objects — these caps intentionally stay conservative.
-    private const val MAX_ENTRY_BYTES_DEX = 32 * 1024 * 1024
-    private const val MAX_ENTRY_BYTES_DEFAULT = 8 * 1024 * 1024
-    private const val MAX_ENTRY_BYTES_ASSETS = 16 * 1024 * 1024
-    private const val MAX_ENTRY_BYTES_NATIVE = 48 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES_DEX = 16 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES_DEFAULT = 3 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES_ASSETS = 10 * 1024 * 1024
     private const val MAX_NESTED_ENTRY_BYTES = 2 * 1024 * 1024
     private const val MAX_NESTED_ENTRIES = 500
     private const val MAX_COMPRESSION_RATIO = 300 // guards against a crafted entry claiming an
@@ -242,7 +241,6 @@ object Analyzer {
                         val limit = when {
                             isDex -> MAX_ENTRY_BYTES_DEX
                             entry.name.startsWith("assets/") -> MAX_ENTRY_BYTES_ASSETS
-                            entry.name.startsWith("lib/") && entry.name.endsWith(".so") -> MAX_ENTRY_BYTES_NATIVE
                             else -> MAX_ENTRY_BYTES_DEFAULT
                         }
                         val bytes = apk.getInputStream(entry).use { readBounded(it, limit) }
@@ -271,8 +269,6 @@ object Analyzer {
                                 }
                             }
                             else -> {
-                                // Native libraries are inspected as bounded binary data. This is
-                                // static string/ELF metadata triage only; it does not execute code.
                                 val decoded = decodeCandidate(bytes)
                                 if (decoded.isNotBlank()) agg.ingestText(entry.name, decoded)
                                 val printable = PrintableStringEngine.extract(bytes)

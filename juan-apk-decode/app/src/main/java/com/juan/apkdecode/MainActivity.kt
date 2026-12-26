@@ -1,7 +1,6 @@
 package com.juan.apkdecode
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -9,7 +8,6 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -62,17 +60,16 @@ class MainActivity : Activity() {
             textSize = 25f; setTextColor(Color.WHITE); setTypeface(null, android.graphics.Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Static VPN server configuration extractor  •  APK / TXT / JSON"
+            text = "Automatic configuration discovery  •  APK / TXT / JSON"
             textSize = 13f; setTextColor(Color.rgb(32, 200, 120)); setPadding(0, dp(5), 0, dp(16))
         })
 
-        root.addView(actionButton("OPEN APK FILE", "APK"))
+        root.addView(actionButton("OPEN APK FILE — AUTO SCAN", "APK"))
         root.addView(actionButton("OPEN TXT / JSON CONFIG", "TEXT"))
-        root.addView(Button(this).apply {
-            text = "FETCH AUTHORIZED ONLINE CONFIG (HTTPS)"
-            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(38, 48, 42))
-            setOnClickListener { showOnlineFetchDialog() }
-        }, matchWrap())
+        root.addView(TextView(this).apply {
+            text = "APK import automatically scans embedded files, DEX strings, native libraries and configuration/API references. Discovered URLs are classified in the report; private endpoints are not contacted without verified authorization."
+            textSize = 11f; setTextColor(Color.rgb(160, 180, 168)); setPadding(0, dp(2), 0, dp(10))
+        })
 
         includeSensitiveCheck = CheckBox(this).apply {
             text = "Include real credential/key values in exported JSON (off = redacted)"
@@ -173,59 +170,13 @@ class MainActivity : Activity() {
         if (name.endsWith(".apk", true)) runApkScan(uri, name) else runConfigScan(uri, name)
     }
 
-    private fun showOnlineFetchDialog() {
-        val field = EditText(this).apply {
-            hint = "https://your-authorized-service.example/config.json"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
-            setSingleLine(true)
-        }
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(field, matchWrap())
-            addView(TextView(this@MainActivity).apply {
-                text = "Only fetch a configuration URL you own or are authorized to access. HTTPS only. This does not bypass login, subscription checks or encryption."
-                textSize = 12f; setTextColor(Color.LTGRAY); setPadding(0, dp(8), 0, 0)
-            })
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Online configuration update")
-            .setView(wrap)
-            .setNegativeButton("CANCEL", null)
-            .setPositiveButton("FETCH") { _, _ -> runOnlineFetch(field.text.toString().trim()) }
-            .show()
-    }
-
-    private fun runOnlineFetch(url: String) {
-        if (url.isBlank()) { Toast.makeText(this, "Enter an authorized HTTPS URL", Toast.LENGTH_LONG).show(); return }
-        val includeSensitive = includeSensitiveCheck.isChecked
-        output.text = "Online configuration update started\nConnecting to the supplied HTTPS endpoint…"
-        progressBar.visibility = android.view.View.VISIBLE
-        progressBar.isIndeterminate = true
-        Thread {
-            val report = try {
-                val content = OnlineConfigFetcher.fetchHttps(url)
-                val result = analyzeConfigText(content, "online:${android.net.Uri.parse(url).host}", includeSensitive)
-                "ONLINE CONFIGURATION UPDATE\nURL: ${android.net.Uri.parse(url).host}\nRetrieved bytes: ${content.toByteArray(Charsets.UTF_8).size}\n\n$result"
-            } catch (t: Throwable) {
-                "ONLINE CONFIGURATION UPDATE FAILED\n${t.javaClass.simpleName}: ${t.message ?: "No details"}\n\nIf the service requires authentication, a documented API and authorized credentials must be configured. No access controls were bypassed."
-            }
-            runOnUiThread {
-                progressBar.isIndeterminate = false
-                progressBar.visibility = android.view.View.GONE
-                output.text = report
-                latestReportText = report
-            }
-        }.start()
-    }
-
     // ---------------------------------------------------------------- APK scan ----
 
     private fun runApkScan(uri: Uri, name: String) {
         scanCancelled.set(false)
         scanRunning = true
         setScanningUi(true)
-        output.text = "Starting analysis of $name …"
+        output.text = "APK imported: $name\nAutomatic configuration-source discovery started.\nScanning local resources, DEX, native libraries and API references…"
         val includeSensitive = includeSensitiveCheck.isChecked // read on the UI thread before the worker starts
         Thread {
             val listener = object : ScanListener {

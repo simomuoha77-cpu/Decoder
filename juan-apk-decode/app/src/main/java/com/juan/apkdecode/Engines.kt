@@ -201,49 +201,52 @@ object JsonFragmentFinder {
 
 /** Engine 6: looks for evidence the app fetches its server list from a backend at runtime. */
 object RemoteConfigEngine {
-    private val urlPattern = Regex("(?i)https?://[A-Za-z0-9._%-]+(?:/[A-Za-z0-9._%/\\-]*)*")
-    private val apiHintPattern = Regex(
-        "(?i)(?:getservers?|serverlist|fetchconfig|configurl|remoteconfig|/api/|/config|/servers?\\.(?:php|json)|updatecheck)"
-    )
-    private val authHintPattern = Regex("(?i)authorization|api[_-]?key|bearer|x-api-key")
-
-    // A URL pattern finds nothing when the app instead fetches its config through an SDK call
-    // (Firebase Remote Config, Firestore, Realtime Database, …) rather than a literal REST
-    // endpoint — those calls reference a project/collection, not a URL, in the client's own
-    // strings. Flagging these separately avoids silently reporting "no remote config found" when
-    // the app plainly links one of these SDKs (a heavy Firebase presence elsewhere in the APK is
-    // itself a hint worth surfacing even if no literal reference below is found).
+    private val urlPattern = Regex("(?i)https?://[A-Za-z0-9._%-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._%/?&=+#:@!$'()*;,~\\-]*)?")
+    private val configHint = Regex("(?i)(?:getservers?|serverlist|fetchconfig|configurl|remoteconfig|/api/|/config|/servers?(?:\\.(?:php|json))?|updatecheck|vpn.?list|node.?list)")
+    private val authHint = Regex("(?i)(?:authorization|api[_-]?key|bearer|x-api-key|oauth|token|login|signin|authenticate)")
+    private val updateHint = Regex("(?i)(?:update|version|manifest|release|download)")
+    private val authHostHint = Regex("(?i)(?:auth|login|oauth|identity|token)")
+    private val ordinaryHostHint = Regex("(?i)(?:google-analytics|firebase|crashlytics|app-measurement|facebook|doubleclick|adservice|sentry|mixpanel|segment)")
     private val sdkHints = listOf(
-        "FirebaseRemoteConfig" to "Firebase Remote Config",
-        "remote_config_defaults" to "Firebase Remote Config (local defaults resource)",
-        "firebase_remote_config" to "Firebase Remote Config",
-        "FirebaseFirestore" to "Cloud Firestore",
-        "cloud.firestore" to "Cloud Firestore",
-        "FirebaseDatabase" to "Firebase Realtime Database",
-        "DatabaseReference" to "Firebase Realtime Database",
-        "RemoteConfigComponent" to "Firebase Remote Config"
+        "FirebaseRemoteConfig" to "Firebase Remote Config SDK reference — no literal URL",
+        "remote_config_defaults" to "Firebase Remote Config defaults resource",
+        "firebase_remote_config" to "Firebase Remote Config SDK reference",
+        "FirebaseFirestore" to "Cloud Firestore SDK reference",
+        "cloud.firestore" to "Cloud Firestore SDK reference",
+        "FirebaseDatabase" to "Firebase Realtime Database SDK reference",
+        "DatabaseReference" to "Firebase Realtime Database SDK reference",
+        "RemoteConfigComponent" to "Firebase Remote Config SDK reference"
     )
 
+    /**
+     * Discovers URL literals and classifies them using both URL path and nearby code/string
+     * context. Discovery is static only: finding a URL is NOT proof of permission to call it.
+     */
     fun findReferences(text: String): List<RemoteConfigReference> {
         val refs = LinkedHashMap<String, RemoteConfigReference>()
         for (m in urlPattern.findAll(text)) {
-            val url = m.value
+            val url = m.value.trimEnd('.', ',', ')', ']', '}', '\"', '\'')
             if (url.length > 300) continue
-            val looksConfig = apiHintPattern.containsMatchIn(url) ||
-                listOf(".json", ".php", "config", "server").any { url.contains(it, true) }
+            val from = (m.range.first - 240).coerceAtLeast(0)
+            val to = (m.range.last + 241).coerceAtMost(text.length)
+            val context = text.substring(from, to)
+            val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
             val kind = when {
-                authHintPattern.containsMatchIn(url) -> "authenticated API endpoint"
-                looksConfig -> "likely configuration/server-list endpoint"
-                else -> "network endpoint (purpose unclear)"
+                configHint.containsMatchIn(url) || configHint.containsMatchIn(context) -> "Configuration API candidate — requires verification/authorization"
+                updateHint.containsMatchIn(url) || updateHint.containsMatchIn(context) -> "Update service candidate — requires verification/authorization"
+                authHint.containsMatchIn(context) || authHostHint.containsMatchIn(host) -> "Authentication service candidate — requires authorized login"
+                ordinaryHostHint.containsMatchIn(host) -> "Ordinary application/analytics endpoint — not a server list"
+                else -> "Ordinary or unverified application endpoint — not confirmed as VPN configuration"
             }
-            if (looksConfig) refs.putIfAbsent(url, RemoteConfigReference(url, kind))
+            refs.putIfAbsent(url, RemoteConfigReference(url, kind))
+            if (refs.size >= 200) break
         }
         for ((marker, label) in sdkHints) {
             if (text.contains(marker, ignoreCase = true)) {
-                refs.putIfAbsent(marker, RemoteConfigReference(marker, "$label SDK reference — no literal URL, delivered through the SDK itself"))
+                refs.putIfAbsent(marker, RemoteConfigReference(marker, label))
             }
         }
-        return refs.values.take(100).toList()
+        return refs.values.take(200).toList()
     }
 }
 
