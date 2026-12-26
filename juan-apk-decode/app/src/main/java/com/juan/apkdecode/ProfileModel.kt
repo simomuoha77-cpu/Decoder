@@ -144,7 +144,7 @@ object ProfileClassifier {
 
     /** Recursively redact credential-like values, including values nested in cert/config JSON. */
     fun redactValue(key: String, value: Any?): Any? {
-        if (isSensitiveKey(key)) return "[VALUE HIDDEN]"
+        if (ProfileSchema.isSensitiveKey(key)) return "[VALUE HIDDEN]"
         return when (value) {
             is JSONObject -> redacted(value)
             is JSONArray -> {
