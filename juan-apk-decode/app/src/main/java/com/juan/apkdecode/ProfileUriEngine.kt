@@ -109,7 +109,7 @@ object ProfileUriEngine {
         val port = endpoint.substringAfterLast(':', "").toIntOrNull()?.toString() ?: ""
         val f = JSONObject().put("Name", "WireGuard $host").put("ServerIPHost", host)
             .put("ServerProtocol", "wireguard").put("TunnelType", "WireGuard")
-            .put("ServerPort", port).put("URI", "inline:$source")
+            .put("ServerPort", port).put("URI", "inline:$source#wireguard")
         Regex("(?im)^\\s*PublicKey\\s*=\\s*(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let { f.put("PublicKey", it) }
         Regex("(?im)^\\s*AllowedIPs\\s*=\\s*(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let { f.put("AllowedIPs", it) }
         return classify(f, source)

@@ -196,3 +196,8 @@ Use **IMPORT UPDATE RESPONSE / CONFIG** to select an update response or exported
 ## v2.12.0 — server + tweak recovery
 
 The scanner now exports named payload/SNI/proxy tweak objects separately under `Tweaks`, while server endpoints remain under `Servers`. Imported JSON/TXT configuration files use the same extraction. Large native `.so` entries up to 48 MB are eligible for static inspection. This does not bypass app sandboxing or decrypt unknown runtime-protected data. See `RELEASE_NOTES_v2.12.0.md`.
+
+
+## v2.12.1 — profile identity fix
+
+Fixes a collision where OpenVPN and WireGuard profiles parsed from the same input shared one internal URI identity, causing one result to be dropped.
