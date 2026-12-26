@@ -229,8 +229,13 @@ object RemoteConfigEngine {
         for (m in urlPattern.findAll(text)) {
             val url = m.value
             if (url.length > 300) continue
+            // ".json"/".php" alone used to qualify here, which flagged essentially any ordinary
+            // PHP or JSON web page (ccTLD registrar sites, ICANN's public gTLD registry list,
+            // etc.) as a "likely configuration endpoint". Only a specific API-shaped path
+            // (apiHintPattern) or the literal words "config"/"server" in the URL are kept —
+            // a real config/server-list endpoint is expected to say so in its own path.
             val looksConfig = apiHintPattern.containsMatchIn(url) ||
-                listOf(".json", ".php", "config", "server").any { url.contains(it, true) }
+                listOf("config", "server").any { url.contains(it, true) }
             val kind = when {
                 authHintPattern.containsMatchIn(url) -> "authenticated API endpoint"
                 looksConfig -> "likely configuration/server-list endpoint"

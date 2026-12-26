@@ -37,9 +37,13 @@ object OnlineConfigEngine {
             try {
                 val u = URL(raw)
                 val host = u.host.lowercase(Locale.US)
+                // A bare ".json"/".xml" extension used to qualify a URL here too, which is how
+                // ICANN's public gTLD registry list (gtlds.json — nothing to do with this app's
+                // own config) got auto-offered for fetching. Require the path to actually say
+                // "config" or "server", matching the same tightened rule used when the
+                // reference was first surfaced.
                 host.isNotBlank() && blockedHosts.none { host == it || host.endsWith(".$it") } &&
-                    (u.path.contains("config", true) || u.path.contains("server", true) ||
-                     u.path.endsWith(".json", true) || u.path.endsWith(".xml", true))
+                    (u.path.contains("config", true) || u.path.contains("server", true))
             } catch (_: Exception) { false }
         }.take(8)
 

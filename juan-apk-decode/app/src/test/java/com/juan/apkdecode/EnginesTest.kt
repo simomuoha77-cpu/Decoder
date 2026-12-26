@@ -75,6 +75,17 @@ class RemoteConfigEngineTest {
         val refs = RemoteConfigEngine.findReferences(text)
         assertTrue(refs.isEmpty())
     }
+
+    @Test
+    fun `does not flag public suffix list registrar pages or unrelated json files`() {
+        // Real noise seen from a scan: a bundled public-suffix/domain-validation resource lists
+        // dozens of ccTLD registrar homepages, almost all ending in ".php", and an unrelated
+        // ICANN reference document happens to end in ".json". Neither is this app's own config.
+        val text = "http://www.nic.ci/index.php http://www.kenic.or.ke/index.php/en/ke-domains " +
+            "https://www.icann.org/resources/registries/gtlds/v2/gtlds.json"
+        val refs = RemoteConfigEngine.findReferences(text)
+        assertTrue("bare .php/.json URLs with no config/server wording must not be flagged", refs.isEmpty())
+    }
 }
 
 class DbEngineTest {
