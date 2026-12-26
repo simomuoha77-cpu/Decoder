@@ -126,4 +126,23 @@ class ProfileClassifierTest {
         assertEquals("d3p01qnwfbh9lw.cloudfront.net", redacted.getString("ServerIPHost"))
         assertEquals("SINGAPORE CF", redacted.getString("Name"))
     }
+
+    @Test
+    fun `a placeholder host like 0_0_0_0 is never classified as CONFIRMED`() {
+        val obj = JSONObject(confirmedJson).put("ServerIPHost", "0.0.0.0")
+        val result = ProfileClassifier.classify(obj, "fixture")
+        assertNotNull(result)
+        assertEquals(ProfileStatus.PARTIAL, result!!.status)
+        assertTrue(result.reason!!.contains("placeholder"))
+    }
+
+    @Test
+    fun `other common placeholder hosts are also rejected as CONFIRMED`() {
+        for (host in listOf("127.0.0.1", "localhost", "example.com", "yourserver.com", "[host]")) {
+            val obj = JSONObject(confirmedJson).put("ServerIPHost", host)
+            val result = ProfileClassifier.classify(obj, "fixture")
+            assertNotNull("expected a profile object for host=$host", result)
+            assertEquals("host=$host should not be CONFIRMED", ProfileStatus.PARTIAL, result!!.status)
+        }
+    }
 }

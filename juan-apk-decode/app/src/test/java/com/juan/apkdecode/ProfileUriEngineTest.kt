@@ -20,4 +20,30 @@ class ProfileUriEngineTest {
         assertTrue(result.any { it.fields.optString("ServerProtocol") == "openvpn-udp" })
         assertTrue(result.any { it.fields.optString("ServerProtocol") == "wireguard" })
     }
+
+    @Test fun doesNotSynthesizeProfilesFromOrdinaryHttpUrls() {
+        // These are exactly the kind of strings a real APK is full of: an XML namespace, an ad
+        // SDK's CDN link, a privacy-policy page. None of them is a VPN server.
+        val text = "http://schemas.android.com/apk/res/android\n" +
+            "https://cdn-store-icons-akamai-prd.unityads.unity3d.com/store-icons/x.png\n" +
+            "https://config.ads.vungle.com/\n" +
+            "http://www.aeda.ae/eng/aepolicy.php\n"
+        val result = ProfileUriEngine.parseText(text, "fixture.txt")
+        assertTrue("ordinary http(s) URLs must not become server profiles", result.isEmpty())
+    }
+
+    @Test fun realVpnShareLinksAreStillRecognizedWithoutHttpScheme() {
+        val result = ProfileUriEngine.parseText(
+            "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@shadow.example.net:8443#MyShadowsocks", "fixture.txt")
+        assertEquals(1, result.size)
+        assertEquals("ss", result[0].fields.optString("ServerProtocol"))
+    }
+
+    @Test fun placeholderHostNeverConfirmed() {
+        val ovpnPlaceholder = "client\ndev tun\nproto udp\nremote 0.0.0.0 1194\n"
+        val result = ProfileUriEngine.parseText(ovpnPlaceholder, "fixture.ovpn")
+        assertEquals(1, result.size)
+        assertEquals(ProfileStatus.PARTIAL, result[0].status)
+        assertTrue(result[0].reason!!.contains("placeholder"))
+    }
 }

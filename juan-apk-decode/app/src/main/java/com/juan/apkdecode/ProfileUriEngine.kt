@@ -11,8 +11,13 @@ import java.util.Locale
  * It does not connect to endpoints, request app credentials, or decrypt protected app data.
  */
 object ProfileUriEngine {
-    private val linkRegex = Regex("(?i)(?:vmess|vless|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|wireguard|wg|socks|http)://[^\\s\\\"'<>]+")
-    private val supported = setOf("vmess","vless","trojan","ss","ssr","hysteria","hysteria2","hy2","tuic","socks","http")
+    // "http"/"https" are deliberately excluded here: a bare http(s) link is overwhelmingly an
+    // ad SDK endpoint, a privacy-policy page, an XML namespace or some other ordinary URL, not
+    // a VPN server. Only genuine VPN/proxy share-link schemes are treated as profile sources;
+    // generic HTTP(S) URLs are still surfaced separately as remote-config references, never as
+    // a "server profile" fabricated from an unrelated web link.
+    private val linkRegex = Regex("(?i)(?:vmess|vless|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|wireguard|wg|socks)://[^\\s\\\"'<>]+")
+    private val supported = setOf("vmess","vless","trojan","ss","ssr","hysteria","hysteria2","hy2","tuic","socks")
 
     fun parseText(text: String, source: String): List<RecoveredProfile> {
         val found = LinkedHashMap<String, RecoveredProfile>()
@@ -122,6 +127,7 @@ object ProfileUriEngine {
         if (host.isBlank() || protocol.isBlank()) return null
         val missing = mutableListOf<String>()
         if (port.isBlank()) missing.add("ServerPort")
+        if (PlaceholderValues.isPlaceholderHost(host)) missing.add("ServerIPHost (placeholder value: $host)")
         val status = if (missing.isEmpty()) ProfileStatus.CONFIRMED else ProfileStatus.PARTIAL
         return RecoveredProfile(status, fields, missing,
             if (missing.isEmpty()) null else "Missing: ${missing.joinToString()}", source)

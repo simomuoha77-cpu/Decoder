@@ -45,6 +45,33 @@ object ProfileSchema {
 
 enum class ProfileStatus { CONFIRMED, PARTIAL }
 
+/**
+ * Template/placeholder values that show up in documentation, sample configs and unfilled
+ * fields. A host matching one of these is never real — reporting it as a CONFIRMED remote
+ * server would be fabricating a result from a dummy value, which this tool must not do.
+ */
+object PlaceholderValues {
+    private val placeholderHosts = setOf(
+        "0.0.0.0", "127.0.0.1", "localhost", "::", "::1",
+        "0:0:0:0:0:0:0:0", "0:0:0:0:0:0:0:1",
+        "example.com", "example.org", "example.net", "www.example.com",
+        "yourserver.com", "your-server.com", "yourdomain.com", "your-domain.com",
+        "server.com", "host.com", "test.com", "changeme", "change-me", "changeit",
+        "placeholder", "dummy", "your_server_ip", "your-server-ip", "server_address",
+        "serverip", "server-ip", "host", "hostname", "sample.com", "domain.com"
+    )
+    private val wrapped = Regex("^[\\[<{].*[]>}]$")
+
+    fun isPlaceholderHost(host: String): Boolean {
+        val h = host.trim().trim('"', '\'').lowercase()
+        if (h.isBlank()) return true
+        if (h in placeholderHosts) return true
+        if (wrapped.matches(h)) return true
+        if (h.startsWith("$") || h.startsWith("%")) return true
+        return false
+    }
+}
+
 data class RecoveredProfile(
     val status: ProfileStatus,
     val fields: JSONObject,
@@ -79,6 +106,7 @@ object ProfileClassifier {
 
         val missing = mutableListOf<String>()
         if (hostValue.isBlank()) missing.add(hostKey ?: "ServerIPHost")
+        else if (PlaceholderValues.isPlaceholderHost(hostValue)) missing.add("${hostKey ?: "ServerIPHost"} (placeholder value: $hostValue)")
         if (nameValue.isBlank()) missing.add("Name")
         val hasProtocolOrPort = keysLower.any {
             it in setOf("serverprotocol", "serverport", "openvpntcpport", "openvpnudpport", "ssh_port", "sslport", "v2rayprotocol", "v2rayproto")
