@@ -22,41 +22,46 @@ executes the imported APK — everything here is a read of the archive's bytes.
 | 9. JSON export | `JsonExporter.kt` reproduces the reference schema's field names and root metadata (`Version`, `DefOVPNUser`, etc. when present) exactly, with provenance under a separate `_JuanApkDecodeMeta` key so it never collides with what a VPN client would read. Sensitive-looking fields (passwords, UUIDs, certs, keys) are redacted by default; a checkbox lets the user explicitly include real values, since recovering them is the whole point of the tool. |
 | 5. Profile recognition | `ProfileClassifier.kt` requires at least 3 schema fields **and** a recognised host field before anything is treated as a profile at all, then separately classifies CONFIRMED (has name + host + a protocol/port field) vs PARTIAL (missing one of those) — a bare IP/hostname found in text never becomes a profile on its own. |
 
-## NeutroVPN result (v2.3.0) — a real, completed scan with zero profiles, and why
+## NeutroVPN result, corrected (v2.4.0) — it's not packed, and why the earlier guess was wrong
 
-With the crash fixed, NeutroVPN now scans to completion: 1039 entries, 126 DEX files, ~36MB
-scanned, zero crashes. It still recovers **zero** confirmed or partial server profiles. That is
-now a real finding, not a bug symptom, and here's what the data actually shows:
+v2.3.0's "entries skipped as oversized" list named the 4 large files that got skipped on a real
+scan: `lib/arm64-v8a/libxray.so` (~38.5MB), `libdnstt.so` (~11.9MB), `libhysteria1.so` (~16.9MB),
+and `libopenvpn.so` (~6.5MB). Those are not a generic packer payload — they are **Xray-core,
+dnstt, Hysteria and OpenVPN**, well-known, named open-source VPN/proxy engines, shipped as native
+libraries (the usual way to bundle a Go-based tunnel implementation into an Android app via
+gomobile/gobind). A real app-protection/packer uses an unrelated, generic loader name specifically
+*to avoid* being identifiable like this — so seeing transparent, correctly-named engine binaries
+is close to the opposite of packing evidence.
 
-- Every recognisable string across all 126 DEX files is a generic Android/AndroidX/Firebase/Play
-  Services framework string (`android.intent.action.*`, `androidx.startup.*`,
-  `com.google.firebase.*`, `com.google.android.gms.ads`, …) — not one app-specific class or field
-  name (no `ServerIPHost`, `OVPNUser`, `V2rayUUID`, nothing resembling the schema at all) appears
-  in cleartext anywhere.
-- Protocol keywords (`SSH`, `OpenVPN`, `Hysteria`, `DNSTT`, `WebSocket`, `UDP`) are present as
-  plain strings, so the app clearly implements these tunnel types — but keywords alone carry no
-  configuration; none of them sit next to JSON-shaped data.
-- No embedded SQLite database was found, and no remote configuration/API endpoint was detected
-  either.
-- An unusually high DEX count (126) for an app with this little app-specific string content
-  recovered.
+**The earlier "possible app protection/packing detected" conclusion in v2.3.0 was wrong, and is
+retracted.** v2.4.0 fixes this two ways:
 
-v2.3.0 adds two things based on this: it now lists exactly which entries were skipped as
-oversized (4 entries were, in the last run) by name and size, since a single large file under
-`assets/` or `lib/` is the most likely place a packer hides an encrypted payload this tool can't
-see at all — and it raised the per-entry cap for `assets/` specifically (10MB, up from 3MB) since
-that is the most likely hiding place. It also now prints an explicit "possible app
-protection/packing detected" note when this exact pattern (no profiles recovered, unusually high
-DEX count, protocol keywords present but zero app-specific strings) shows up, so this conclusion
-is visible on-screen next time, not just in chat.
+- A new engine-name check (`KNOWN_TUNNEL_ENGINE_BASENAMES` in `Analyzer.kt`) recognises common
+  open-source tunnel engines (Xray/V2Ray, Hysteria, dnstt, OpenVPN, WireGuard, Shadowsocks, Trojan,
+  NaiveProxy, Clash, sing-box, GOST, TUIC, Juicity, …) by their native-library filename and reports
+  them in a new "NATIVE TUNNEL ENGINES DETECTED" section. When known engines are found, the old
+  generic packing note is suppressed — this is exactly the situation it used to misfire on.
+- A fresh explanation replaces it: with zero JSON-schema matches anywhere in cleartext, zero
+  database records, and zero literal remote-config URLs, but legitimate native VPN engines *and* a
+  heavy Firebase SDK footprint (Remote Config / Firestore / Realtime Database strings are present),
+  the far more likely explanation is that NeutroVPN's actual server list is delivered to the app at
+  runtime from a backend — plausibly Firebase-based — rather than shipped inside the APK at all.
+  v2.4.0 adds SDK-reference detection to `RemoteConfigEngine.kt` so this is now flagged in its own
+  right ("… SDK reference — no literal URL, delivered through the SDK itself") instead of silently
+  producing zero hits.
+- Separately, the "CANDIDATE NETWORK INDICATORS" hostname list was full of noise — reversed
+  Java/Kotlin package names like `android.permission` and `androidx.startup` were being reported as
+  if they were hostnames, because the old pattern only checked that the final segment was 2+
+  letters. v2.4.0 adds a real-TLD allowlist so only dot-segments ending in an actual TLD
+  (`.com`, `.net`, `.io`, `.ke`, …) are reported as candidate hosts.
 
-**Honest bottom line**: this result is consistent with NeutroVPN being processed by a commercial
-Android app-protection/packer (a thin loader DEX with the real code and data encrypted and only
-decrypted in memory at runtime) — that is the most likely explanation for recovering zero
-profiles despite a complete, successful scan. It is a plausible read of the evidence, not a
-certainty, and if true, no amount of refining *this* tool's static-analysis engines will recover
-the server list — that would need actually unpacking the protected payload first, which is a
-different, substantially larger task than what this tool does.
+**Honest bottom line**: this app most likely isn't packed at all. It bundles ordinary,
+multi-protocol open-source tunnel engines in native code, and its real per-server configuration
+(host, port, credentials) is most plausibly supplied to those engines at connect-time from a
+backend this static scan cannot see — not hidden inside the APK in any encrypted form a static
+tool could recover. If that is correct, recovering the actual server list would require either
+intercepting live network traffic at connect-time or reverse-engineering the app's backend API —
+both out of scope for a static-analysis tool by design, and neither attempted here.
 
 ## Memory fix (v2.2.0) — the actual cause of the OutOfMemoryError
 

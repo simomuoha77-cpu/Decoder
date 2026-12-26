@@ -54,7 +54,23 @@ class AnalysisResult(
     val candidateIps: List<String>,
     val candidatePorts: List<Int>,
     val protocolLabels: List<String>,
+    val nativeTunnelEngines: List<String>,
     val unsupportedNotes: List<String>
+)
+
+/**
+ * Basenames of well-known, legitimate open-source VPN/proxy protocol engines that modern VPN
+ * clients commonly ship as native libraries (often Go binaries compiled via gomobile/gobind).
+ * Finding one of these is a strong, positive explanation for why no server profile was found in
+ * DEX/resource text: the protocol implementation lives here, not in Java/Kotlin, and whatever
+ * per-server values it needs are almost certainly supplied to it at connect-time (a config file
+ * written to disk, command-line arguments) by the app, not embedded in the binary itself. This is
+ * ordinary architecture, not a sign of deliberate app protection/packing — unlike a packer, which
+ * would use a generic, unrelated loader name instead of a transparent one like these.
+ */
+private val KNOWN_TUNNEL_ENGINE_BASENAMES = listOf(
+    "xray", "v2ray", "hysteria", "hysteria1", "hysteria2", "dnstt", "openvpn", "wireguard", "wg",
+    "shadowsocks", "ss-local", "trojan", "naiveproxy", "clash", "sing-box", "gost", "tuic", "juicity"
 )
 
 /**
@@ -181,6 +197,7 @@ object Analyzer {
             var scannedBytes = 0L
             var skippedLarge = 0
             val oversizeDetails = mutableListOf<String>()
+            val nativeTunnelEngines = mutableListOf<String>()
             var cancelled = false
 
             ZipFile(temp).use { apk ->
@@ -190,6 +207,13 @@ object Analyzer {
                     if (listener.isCancelled()) { cancelled = true; break }
                     entryNames.add(entry.name)
                     val isDex = entry.name.matches(Regex("classes(\\d*)\\.dex"))
+                    if (entry.name.startsWith("lib/") && entry.name.endsWith(".so")) {
+                        val baseName = entry.name.substringAfterLast('/').removePrefix("lib").removeSuffix(".so").lowercase()
+                        KNOWN_TUNNEL_ENGINE_BASENAMES.firstOrNull { baseName.contains(it) }?.let {
+                            val label = "${entry.name} (${it})"
+                            if (label !in nativeTunnelEngines) nativeTunnelEngines.add(label)
+                        }
+                    }
                     listener.onProgress(
                         ScanProgress(
                             engine = when {
@@ -290,6 +314,16 @@ object Analyzer {
             if (confirmed.isEmpty() && partial.isEmpty() && remoteRefs.isEmpty() && dbResults.all { it.rows.isEmpty() }) {
                 unsupportedNotes.add("No recognisable server configuration, remote config reference, or database record was found. The profiles may be strongly encrypted, assembled purely at runtime from separate pieces, or simply absent from this APK.")
             }
+            if (nativeTunnelEngines.isNotEmpty() && confirmed.isEmpty() && partial.isEmpty()) {
+                unsupportedNotes.add(
+                    "This app ships ${nativeTunnelEngines.size} known open-source VPN/proxy engine(s) as native " +
+                        "libraries (see NATIVE TUNNEL ENGINES below). That is ordinary architecture for a " +
+                        "multi-protocol VPN client, not a sign of deliberate app protection — but it does mean " +
+                        "the protocol implementation lives in those binaries, not in Java/Kotlin, and the " +
+                        "per-server values they need (host, port, credentials) are almost certainly supplied to " +
+                        "them at connect-time from data this static scan cannot see."
+                )
+            }
             dbResults.filter { it.openError != null }.forEach {
                 unsupportedNotes.add("Database '${it.entryName}' could not be opened (${it.openError}). It may use an unsupported page format or be encrypted (e.g. SQLCipher).")
             }
@@ -304,7 +338,7 @@ object Analyzer {
                 confirmed = confirmed, partial = partial, rootWrapper = agg.rootWrapper,
                 remoteConfigRefs = remoteRefs, dbResults = dbResults,
                 candidateHosts = agg.hosts(), candidateIps = agg.ips(), candidatePorts = agg.ports(),
-                protocolLabels = agg.protocols(),
+                protocolLabels = agg.protocols(), nativeTunnelEngines = nativeTunnelEngines,
                 unsupportedNotes = unsupportedNotes
             )
         } finally {

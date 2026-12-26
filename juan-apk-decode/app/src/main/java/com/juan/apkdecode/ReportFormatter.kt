@@ -46,7 +46,19 @@ object ReportFormatter {
             sb.append("packer/protector would hide an encrypted payload this tool cannot see at all.\n\n")
         }
 
-        if (r.confirmed.isEmpty() && r.partial.isEmpty() && r.dexCount >= 20) {
+        if (r.nativeTunnelEngines.isNotEmpty()) {
+            sb.append("NATIVE TUNNEL ENGINES DETECTED (${r.nativeTunnelEngines.size})\n")
+            sb.append("--------------------------------------\n")
+            sb.append("These are well-known open-source VPN/proxy implementations shipped as native libraries —\n")
+            sb.append("this is ordinary multi-protocol VPN client architecture, not a packer or deliberate\n")
+            sb.append("obfuscation (a packer uses a generic, unrelated loader name instead of a transparent one\n")
+            sb.append("like these). The protocol logic lives in these binaries, not in Java/Kotlin, so the\n")
+            sb.append("per-server values they're given at connect-time (host, port, credentials) are supplied by\n")
+            sb.append("the app from data this static scan cannot see — most likely fetched from a backend at\n")
+            sb.append("runtime rather than shipped inside the APK.\n")
+            r.nativeTunnelEngines.forEach { sb.append(" • $it\n") }
+            sb.append("\n")
+        } else if (r.confirmed.isEmpty() && r.partial.isEmpty() && r.dexCount >= 20) {
             sb.append("POSSIBLE APP PROTECTION / PACKING DETECTED (heuristic, not certain)\n")
             sb.append("---------------------------------------------------------------------\n")
             sb.append("This APK has an unusually high DEX file count (${r.dexCount}) for the amount of app-specific\n")

@@ -207,6 +207,23 @@ object RemoteConfigEngine {
     )
     private val authHintPattern = Regex("(?i)authorization|api[_-]?key|bearer|x-api-key")
 
+    // A URL pattern finds nothing when the app instead fetches its config through an SDK call
+    // (Firebase Remote Config, Firestore, Realtime Database, …) rather than a literal REST
+    // endpoint — those calls reference a project/collection, not a URL, in the client's own
+    // strings. Flagging these separately avoids silently reporting "no remote config found" when
+    // the app plainly links one of these SDKs (a heavy Firebase presence elsewhere in the APK is
+    // itself a hint worth surfacing even if no literal reference below is found).
+    private val sdkHints = listOf(
+        "FirebaseRemoteConfig" to "Firebase Remote Config",
+        "remote_config_defaults" to "Firebase Remote Config (local defaults resource)",
+        "firebase_remote_config" to "Firebase Remote Config",
+        "FirebaseFirestore" to "Cloud Firestore",
+        "cloud.firestore" to "Cloud Firestore",
+        "FirebaseDatabase" to "Firebase Realtime Database",
+        "DatabaseReference" to "Firebase Realtime Database",
+        "RemoteConfigComponent" to "Firebase Remote Config"
+    )
+
     fun findReferences(text: String): List<RemoteConfigReference> {
         val refs = LinkedHashMap<String, RemoteConfigReference>()
         for (m in urlPattern.findAll(text)) {
@@ -220,6 +237,11 @@ object RemoteConfigEngine {
                 else -> "network endpoint (purpose unclear)"
             }
             if (looksConfig) refs.putIfAbsent(url, RemoteConfigReference(url, kind))
+        }
+        for ((marker, label) in sdkHints) {
+            if (text.contains(marker, ignoreCase = true)) {
+                refs.putIfAbsent(marker, RemoteConfigReference(marker, "$label SDK reference — no literal URL, delivered through the SDK itself"))
+            }
         }
         return refs.values.take(100).toList()
     }
@@ -236,8 +258,31 @@ object CandidateIndicators {
     )
     private val ignoredHostSuffixes = listOf(".googleapis.com", ".gstatic.com", ".android.com", ".crashlytics.com", ".google.com")
 
+    // A reversed Java/Kotlin package name ("androidx.startup.InitializationProvider",
+    // "android.permission.INTERNET") is dot-separated and ends in 2+ letters, so the original
+    // hostPattern matched it just as happily as a real domain — in a DEX string pool, which is
+    // overwhelmingly full of package/class names, that drowned the few genuine hostnames in noise
+    // (see the NeutroVPN scan: "android.permission", "androidx.startup" reported as "hostnames").
+    // Requiring the final label to be a real, registrable TLD filters almost all of that out,
+    // since things like "permission", "startup", "messaging", "legacy" aren't TLDs.
+    private val realTlds = setOf(
+        "com", "net", "org", "io", "co", "info", "biz", "tv", "me", "cc", "app", "dev", "xyz",
+        "tech", "online", "site", "store", "pro", "gov", "edu", "int", "mobi", "name", "pw",
+        "top", "club", "link", "live", "world", "vip", "icu", "fun", "host", "space", "website",
+        "press", "cloud", "network", "services", "solutions", "systems", "tools", "media",
+        "digital", "agency", "us", "uk", "ke", "ng", "za", "in", "de", "ru", "cn", "jp", "fr",
+        "br", "au", "ca", "id", "sg", "my", "ph", "vn", "tz", "ug", "gh"
+    )
+
+    private fun isRealLookingHost(host: String): Boolean {
+        val lastDot = host.lastIndexOf('.')
+        if (lastDot < 0) return false
+        return host.substring(lastDot + 1).lowercase() in realTlds
+    }
+
     fun hosts(source: String): List<String> = hostPattern.findAll(source).map { it.value.lowercase() }
         .filterNot { host -> ignoredHostSuffixes.any { host.endsWith(it) } }
+        .filter { isRealLookingHost(it) }
         .distinct().take(150).toList()
 
     fun ips(source: String): List<String> = ipPattern.findAll(source).map { it.value }
