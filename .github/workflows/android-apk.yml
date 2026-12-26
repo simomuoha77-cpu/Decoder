@@ -59,6 +59,10 @@ jobs:
           test -f juan-apk-decode/build.gradle.kts
           test -f juan-apk-decode/app/build.gradle.kts
 
+      - name: Run unit tests
+        working-directory: juan-apk-decode
+        run: gradle --no-daemon testDebugUnitTest
+
       - name: Build debug APK
         working-directory: juan-apk-decode
         run: gradle --no-daemon clean assembleDebug

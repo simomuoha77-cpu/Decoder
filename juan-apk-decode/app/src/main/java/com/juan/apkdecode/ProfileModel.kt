@@ -127,15 +127,32 @@ object ProfileClassifier {
         return "$name|$host|$uuid"
     }
 
-    /** Looks for a top-level wrapper object (one containing a "Servers" array) in [text]. */
+    /**
+     * Finds the export wrapper even when a text file has a bot banner or other text before
+     * the JSON document. The previous startsWith("{") check silently dropped root metadata
+     * for exactly this common .txt export format, although nested server objects were found.
+     */
     fun findRootWrapper(text: String): JSONObject? {
-        val trimmed = text.trim()
-        if (!trimmed.startsWith("{")) return null
-        return try {
-            val obj = JSONObject(trimmed)
-            if (obj.has("Servers") && obj.opt("Servers") is JSONArray) obj else null
-        } catch (_: Exception) {
-            null
+        for (fragment in JsonFragmentFinder.findJsonObjects(text)) {
+            try {
+                val obj = JSONObject(fragment)
+                if (obj.opt("Servers") is JSONArray) return obj
+            } catch (_: Exception) { /* try the next balanced JSON fragment */ }
+        }
+        return null
+    }
+
+    /** Recursively redact credential-like values, including values nested in cert/config JSON. */
+    fun redactValue(key: String, value: Any?): Any? {
+        if (isSensitiveKey(key)) return "[VALUE HIDDEN]"
+        return when (value) {
+            is JSONObject -> redacted(value)
+            is JSONArray -> {
+                val out = JSONArray()
+                for (i in 0 until value.length()) out.put(redactValue("", value.opt(i)))
+                out
+            }
+            else -> value
         }
     }
 
@@ -144,7 +161,7 @@ object ProfileClassifier {
         val it = obj.keys()
         while (it.hasNext()) {
             val k = it.next()
-            out.put(k, if (ProfileSchema.isSensitiveKey(k)) "[VALUE HIDDEN]" else obj.opt(k))
+            out.put(k, redactValue(k, obj.opt(k)))
         }
         return out
     }

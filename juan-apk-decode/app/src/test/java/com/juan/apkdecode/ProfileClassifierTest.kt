@@ -98,6 +98,26 @@ class ProfileClassifierTest {
     }
 
     @Test
+    fun `findRootWrapper recovers JSON after a text export banner`() {
+        val wrapped = """MM TUNNEL RESULT\nVersion 1.10\n$wrapperJsonForTest"""
+        val found = ProfileClassifier.findRootWrapper(wrapped)
+        assertNotNull(found)
+        assertEquals("1.10", found!!.getString("Version"))
+        assertEquals(1, found.getJSONArray("Servers").length())
+    }
+
+    @Test
+    fun `redaction recursively hides nested credentials and certificate fields`() {
+        val obj = JSONObject("""{"Config":{"cert":"secret-cert","mode":"client"},"Networks":[{"password":"secret-pass","name":"wifi"}]}""")
+        val redacted = ProfileClassifier.redacted(obj)
+        assertEquals("[VALUE HIDDEN]", redacted.getJSONObject("Config").getString("cert"))
+        assertEquals("[VALUE HIDDEN]", redacted.getJSONArray("Networks").getJSONObject(0).getString("password"))
+        assertEquals("wifi", redacted.getJSONArray("Networks").getJSONObject(0).getString("name"))
+    }
+
+    private val wrapperJsonForTest = """{"Version":"1.10","Servers":[$confirmedJson]}"""
+
+    @Test
     fun `redacted hides credential-like values but keeps structural fields`() {
         val obj = JSONObject(confirmedJson)
         val redacted = ProfileClassifier.redacted(obj)

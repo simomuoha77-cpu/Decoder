@@ -1,5 +1,7 @@
 # JUAN APK DECODE
 
+Current source version: **2.9.0**. See `RELEASE_NOTES_v2.9.0.md` for the focused profile-export fixes.
+
 Android static-analysis tool that imports a VPN client APK (or a loose `.json`/`.txt`
 configuration file) and recovers the VPN server profiles it ships with, in the same field
 layout as the reference export (`MM TUNNEL_result (2).txt`). The app never installs or

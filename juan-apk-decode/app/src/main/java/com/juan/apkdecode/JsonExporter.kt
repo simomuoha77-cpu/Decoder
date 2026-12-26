@@ -18,7 +18,10 @@ object JsonExporter {
         // Preserve root-level metadata exactly as found (Version, DefOVPNUser, Telegram, ...).
         result.rootWrapper?.let { wrapper ->
             for (key in ProfileSchema.ROOT_METADATA_FIELDS) {
-                if (wrapper.has(key)) out.put(key, wrapper.opt(key))
+                if (wrapper.has(key)) {
+                    val value = wrapper.opt(key)
+                    out.put(key, if (includeSensitiveValues) value else ProfileClassifier.redactValue(key, value))
+                }
             }
         }
 
