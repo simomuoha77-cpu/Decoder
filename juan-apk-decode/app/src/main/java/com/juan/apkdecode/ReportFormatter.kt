@@ -72,6 +72,27 @@ object ReportFormatter {
             sb.append("which is a different, much more involved task than this one.\n\n")
         }
 
+        if (r.dexAnalyses.isNotEmpty()) {
+            sb.append("DEX CLASS / METHOD STRUCTURE (${r.dexAnalyses.size} file(s))\n----------------------------------------------\n")
+            sb.append("Structural table parsing; method bodies are not fully decompiled or disassembled.\n")
+            r.dexAnalyses.forEach { dex ->
+                sb.append(" • ${dex.entryName}: DEX ${dex.dexVersion}, ${dex.classCount} classes, ${dex.methodCount} methods, ${dex.nativeMethodCount} native methods, ${dex.stringCount} strings\n")
+                if (dex.protocolEvidence.isNotEmpty()) sb.append("   Protocol/API evidence: ${dex.protocolEvidence.joinToString(", ")}\n")
+                dex.classes.take(80).forEach { c -> sb.append("   CLASS ${c.descriptor} (${c.methodCount} methods)\n") }
+                dex.methods.filter { it.isNative }.take(100).forEach { m ->
+                    sb.append("   NATIVE DECLARATION ${m.owner}->${m.name}${m.prototype}\n")
+                }
+                dex.warnings.forEach { sb.append("   NOTE: $it\n") }
+            }
+            val declared = r.dexAnalyses.sumOf { it.nativeMethodCount }
+            sb.append("   JNI native declarations: $declared; exact exported-symbol matches: ${r.jniCorrelations.size}.\n")
+            r.jniCorrelations.take(100).forEach { link ->
+                sb.append("   JNI MATCH ${link.owner}->${link.method}${link.prototype} => ${link.libraryEntry} :: ${link.exportedSymbol}\n")
+            }
+            if (declared > r.jniCorrelations.size) sb.append("   Remaining declarations may use RegisterNatives, stripped symbols, or unavailable libraries; no exact static export match was established.\n")
+            sb.append("\n")
+        }
+
         if (r.nativeLibraries.isNotEmpty()) {
             sb.append("ELF / JNI NATIVE LIBRARY ANALYSIS (${r.nativeLibraries.size})\n")
             sb.append("------------------------------------------\n")
@@ -170,7 +191,7 @@ object ReportFormatter {
         }
 
         sb.append("ANALYSIS LIMITS: Static analysis only; the APK was never installed or executed. ")
-        sb.append("DEX evidence is read from the compiled string pool, not from decoded bytecode/data-flow, so values assembled only at runtime will not appear here. ")
+        sb.append("DEX analysis reads structural class/method tables and the compiled string pool; it does not yet decompile method instruction bodies or perform data-flow analysis, so values assembled only at runtime may not appear here. ")
         sb.append("Native (.so) files are inspected for ELF headers and exported symbol names; stripped symbols, dynamically registered JNI methods, and runtime-only behavior may remain invisible. ")
         sb.append("Strongly encrypted or purely server-side configuration cannot be recovered from the APK alone.\n")
         sb.append("Use EXPORT SERVER PROFILES to save the recovered JSON. Credential-like fields are redacted in the export unless \"include real values\" is checked.\n")

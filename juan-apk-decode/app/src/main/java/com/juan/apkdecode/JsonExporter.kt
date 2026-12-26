@@ -76,6 +76,34 @@ object JsonExporter {
             nativeArray.put(item)
         }
         meta.put("nativeLibraryAnalysis", nativeArray)
+        val dexArray = JSONArray()
+        result.dexAnalyses.forEach { dex ->
+            val item = JSONObject()
+            item.put("entry", dex.entryName)
+            item.put("dexVersion", dex.dexVersion)
+            item.put("checksum", dex.checksum)
+            item.put("stringCount", dex.stringCount)
+            item.put("classCount", dex.classCount)
+            item.put("methodCount", dex.methodCount)
+            item.put("nativeMethodCount", dex.nativeMethodCount)
+            item.put("protocolEvidence", JSONArray(dex.protocolEvidence))
+            item.put("warnings", JSONArray(dex.warnings))
+            val classes = JSONArray()
+            dex.classes.forEach { c -> classes.put(JSONObject().put("descriptor", c.descriptor).put("accessFlags", c.accessFlags).put("methodCount", c.methodCount)) }
+            item.put("classes", classes)
+            val methods = JSONArray()
+            dex.methods.forEach { m -> methods.put(JSONObject().put("owner", m.owner).put("name", m.name).put("prototype", m.prototype).put("accessFlags", m.accessFlags).put("codeOffset", m.codeOffset).put("native", m.isNative)) }
+            item.put("methods", methods)
+            dexArray.put(item)
+        }
+        meta.put("dexStructuralAnalysis", dexArray)
+        val jniMatches = JSONArray()
+        result.jniCorrelations.forEach { match ->
+            jniMatches.put(JSONObject().put("owner", match.owner).put("method", match.method)
+                .put("prototype", match.prototype).put("libraryEntry", match.libraryEntry)
+                .put("exportedSymbol", match.exportedSymbol))
+        }
+        meta.put("jniExportCorrelations", jniMatches)
         meta.put("partialProfiles", partialArray)
         meta.put("remoteConfigurationReferences", remoteArray)
         meta.put("sensitiveValuesIncluded", includeSensitiveValues)

@@ -56,6 +56,8 @@ class AnalysisResult(
     val protocolLabels: List<String>,
     val nativeTunnelEngines: List<String>,
     val nativeLibraries: List<NativeLibraryFinding>,
+    val dexAnalyses: List<DexFileAnalysis>,
+    val jniCorrelations: List<JniCorrelation>,
     val unsupportedNotes: List<String>
 )
 
@@ -200,6 +202,7 @@ object Analyzer {
             val oversizeDetails = mutableListOf<String>()
             val nativeTunnelEngines = mutableListOf<String>()
             val nativeLibraries = mutableListOf<NativeLibraryFinding>()
+            val dexAnalyses = mutableListOf<DexFileAnalysis>()
             var cancelled = false
 
             ZipFile(temp).use { apk ->
@@ -261,6 +264,15 @@ object Analyzer {
                         when {
                             isDex -> {
                                 dexCount++
+                                DexStructureEngine.analyze(entry.name, bytes)?.let { dex ->
+                                    dexAnalyses.add(dex)
+                                    val structuralEvidence = buildString {
+                                        dex.classes.forEach { append(it.descriptor).append('\n') }
+                                        dex.methods.forEach { append(it.owner).append(' ').append(it.name).append(' ').append(it.prototype).append('\n') }
+                                        dex.protocolEvidence.forEach { append(it).append('\n') }
+                                    }
+                                    agg.ingestText(entry.name + " (DEX class/method metadata)", structuralEvidence)
+                                }
                                 agg.ingestText(entry.name, DexEngine.extractStrings(bytes).joinToString("\n"))
                             }
                             entry.name.endsWith(".zip", true) || entry.name.endsWith(".jar", true) || entry.name.endsWith(".apk", true) -> {
@@ -307,6 +319,7 @@ object Analyzer {
                 agg.ingestJson("root configuration document", arr)
             }
 
+            val jniCorrelations = JniCorrelationEngine.correlate(dexAnalyses, nativeLibraries)
             val confirmed = agg.profiles.values.filter { it.status == ProfileStatus.CONFIRMED }
             val partial = agg.profiles.values.filter { it.status == ProfileStatus.PARTIAL }
             val remoteRefs = agg.remoteRefs()
@@ -344,7 +357,7 @@ object Analyzer {
                 remoteConfigRefs = remoteRefs, dbResults = dbResults,
                 candidateHosts = agg.hosts(), candidateIps = agg.ips(), candidatePorts = agg.ports(),
                 protocolLabels = agg.protocols(), nativeTunnelEngines = nativeTunnelEngines,
-                nativeLibraries = nativeLibraries, unsupportedNotes = unsupportedNotes
+                nativeLibraries = nativeLibraries, dexAnalyses = dexAnalyses, jniCorrelations = jniCorrelations, unsupportedNotes = unsupportedNotes
             )
         } finally {
             temp.delete()
