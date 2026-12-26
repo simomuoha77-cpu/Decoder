@@ -157,3 +157,11 @@ and report real, verified results instead of a description of what the code is s
 - Credential-like fields are redacted in the UI report and in JSON export unless the user
   explicitly opts in to including real values for the files they are scanning on their own
   device — nothing is ever uploaded anywhere by this app.
+
+## Version 2.5.0 — online configuration retrieval and larger native inspection
+
+This source update adds an explicit user-confirmed HTTPS configuration fetch action. The user must supply or confirm an authorized configuration URL; discovered endpoints are not contacted automatically. The response is size-limited (10 MB), parsed using the existing configuration/profile parser, and displayed with its source host. HTTPS is required. This initial connector supports unauthenticated GET endpoints only; authenticated APIs, POST request bodies, provider-specific SDKs, pagination, and backend-specific signing require the API documentation and authorized credentials.
+
+APK scanning limits were raised for DEX (32 MB), assets (16 MB), ordinary entries (8 MB), and native `.so` libraries (48 MB). Native libraries are still inspected through bounded static string extraction; this release does not claim full ELF symbol/data-flow analysis or arbitrary encrypted-payload decryption.
+
+Build with Java 17, Gradle 8.9 and Android SDK 35 using `gradle assembleDebug` from this directory. A successful build has not been verified in the authoring environment because the Android SDK/Gradle toolchain is not installed there.
