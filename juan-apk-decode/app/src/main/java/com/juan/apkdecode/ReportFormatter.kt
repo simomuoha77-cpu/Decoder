@@ -72,6 +72,25 @@ object ReportFormatter {
             sb.append("which is a different, much more involved task than this one.\n\n")
         }
 
+        if (r.nativeLibraries.isNotEmpty()) {
+            sb.append("ELF / JNI NATIVE LIBRARY ANALYSIS (${r.nativeLibraries.size})\n")
+            sb.append("------------------------------------------\n")
+            sb.append("Static ELF symbol inspection only; no library was loaded or executed.\n")
+            r.nativeLibraries.forEach { lib ->
+                sb.append(" • ${lib.entryName} — ${lib.elfClass}, ${lib.machine}, ABI ${lib.abi}\n")
+                if (lib.abiMismatch) sb.append("   WARNING: ELF machine does not match the APK ABI folder; this library may fail to load on devices for that ABI.\n")
+                sb.append("   JNI_OnLoad: ${if (lib.jniOnLoad) "present" else "not exported"}\n")
+                if (lib.capabilities.isNotEmpty()) sb.append("   Evidence: ${lib.capabilities.joinToString("; ")}\n")
+                if (lib.jniExports.isNotEmpty()) {
+                    sb.append("   JNI exports (${lib.jniExports.size}):\n")
+                    lib.jniExports.take(60).forEach { sb.append("      - $it\n") }
+                    if (lib.jniExports.size > 60) sb.append("      - … ${lib.jniExports.size - 60} more\n")
+                }
+                if (lib.relevantExports.isNotEmpty()) sb.append("   Other relevant exports: ${lib.relevantExports.joinToString(", ")}\n")
+            }
+            sb.append("\n")
+        }
+
         sb.append("CONFIRMED PROFILES (${r.confirmed.size})\n--------------------------------\n")
         if (r.confirmed.isEmpty()) {
             sb.append("None recovered.\n")
@@ -152,7 +171,7 @@ object ReportFormatter {
 
         sb.append("ANALYSIS LIMITS: Static analysis only; the APK was never installed or executed. ")
         sb.append("DEX evidence is read from the compiled string pool, not from decoded bytecode/data-flow, so values assembled only at runtime will not appear here. ")
-        sb.append("Native (.so) and binary resource inspection is string-extraction only, not ELF symbol-table parsing. ")
+        sb.append("Native (.so) files are inspected for ELF headers and exported symbol names; stripped symbols, dynamically registered JNI methods, and runtime-only behavior may remain invisible. ")
         sb.append("Strongly encrypted or purely server-side configuration cannot be recovered from the APK alone.\n")
         sb.append("Use EXPORT SERVER PROFILES to save the recovered JSON. Credential-like fields are redacted in the export unless \"include real values\" is checked.\n")
         return sb.toString()

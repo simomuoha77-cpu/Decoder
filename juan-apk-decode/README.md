@@ -5,6 +5,13 @@ configuration file) and recovers the VPN server profiles it ships with, in the s
 layout as the reference export (`MM TUNNEL_result (2).txt`). The app never installs or
 executes the imported APK — everything here is a read of the archive's bytes.
 
+## Reference APK native analysis upgrade (v2.7.0)
+
+The native engine now inspects ELF headers and exported symbol tables for every readable `lib/*.so` entry. Results include ABI/architecture, `JNI_OnLoad`, exported JNI methods, and conservative capability labels based on symbol names. These are evidence labels, not proof that a protocol is active or that profile data is embedded.
+
+The reference archive supplied with this project contains `classes.dex`, `classes2.dex`, and native libraries under `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64`. ARM64 symbol-table inspection confirmed JNI exports in `libenzo.so` related to VPN-list URL retrieval, SSH/OVPN list URLs, import decryption, and encrypt/decrypt methods. `libxdcipher.so` exports OpenTunnel secret encrypt/decrypt and native protection methods. Additional libraries include `libbanten.so` and `libcipherdex.so`; their presence alone is not enough to assign them a specific tunnel protocol. The reference archive also places an AArch64 `libxdcipher.so` binary inside both the `x86` and `x86_64` ABI folders; the new ABI consistency check flags those two entries as mismatches. This is a packaging defect in the reference APK, not something the decoder should silently correct.
+
+
 ## What's implemented
 
 | Spec engine | Implementation |
@@ -15,7 +22,7 @@ executes the imported APK — everything here is a read of the archive's bytes.
 | D. Binary/encoding | `PrintableStringEngine` (ASCII + UTF-16LE runs) and `EncodingEngine` (Base64 and hex token detection + decode, kept only when the decoded text looks configuration-related). |
 | E. Compression | GZIP and DEFLATE candidate decompression, bounded per-entry read sizes, and a compression-ratio guard that rejects entries that look like a zip-bomb. |
 | F. Database | `DbEngine.kt` detects the SQLite file header, opens a private read-only copy, and scans tables whose columns match ≥2 schema field names. |
-| G. Native libraries | ELF-embedded strings are extracted the same way as any other binary (printable-string scan). True ELF symbol-table parsing is **not** implemented — see Limits. |
+| G. Native libraries | `NativeElfEngine.kt` parses ELF32/ELF64 section headers and symbol/string tables without loading the library. It records ABI, machine type, `JNI_OnLoad`, exported `Java_*` JNI methods, and networking/crypto/config-related symbol evidence. Printable strings are still scanned separately. |
 | H. Resources | `assets/`, `res/raw/`, and other resource entries are scanned the same way as other archive entries. |
 | 6. Remote config detection | `RemoteConfigEngine.kt` flags URLs that look like a server-list/config API, separately from confirmed profiles, and the report explains when an app's servers are most likely delivered at runtime instead of bundled. |
 | 7/8. Live progress + sectioned results | `MainActivity` runs the scan on a background thread, posts per-entry progress (current engine, current file, percent, running confirmed/partial/failed counts) and supports cancellation. Results are shown in separate Confirmed / Partial / Configuration References / Embedded Databases / Candidate Indicators / Unsupported / Entry Errors sections (`ReportFormatter.kt`). |
@@ -112,7 +119,7 @@ crash is silent**:
 
 - **DEX analysis is string-pool extraction, not bytecode data-flow analysis.** If a server list is built at runtime (e.g. decrypted from an asset, or fetched and then assembled field-by-field in code), this tool will not reconstruct it. It will, however, usually still see the decrypted/decompressed result once it lands as a JSON-ish string somewhere.
 - **Binary/compiled Android XML (AXML) is not structurally parsed.** `res/*.xml` entries inside an APK are almost always compiled binary XML, not plain text; this tool reads them as printable strings, not as a tag/attribute tree. Config values stored as plain key/value pairs inside those strings are still often recoverable; XML resources with the data split across many separate binary-encoded attributes may not be.
-- **Native libraries (`lib/*.so`) are not parsed as ELF.** No symbol table, section header, or relocation parsing — only the same printable-string scan as any other binary entry. A config a native library builds internally before returning a value to Java is invisible to this tool.
+- **Native ELF analysis is static and symbol-based, not execution or full reverse engineering.** It reads section and symbol tables and can report exported JNI names, but stripped symbols, dynamically registered JNI methods, hidden/local symbols, runtime arguments, and values assembled internally remain invisible. It never loads or executes imported native code. It does not call native decrypt/encrypt functions or recover keys from them.
 - **SQLCipher-encrypted or otherwise non-standard SQLite files will fail to open**, and the report says so per-file rather than silently showing nothing.
 - **Strong encryption of the profile data defeats this tool by design.** It does not attempt to break encryption, and that's intentional, not a bug to fix.
 - A hostname, IP, or port found anywhere in the APK is **always** reported only as a "candidate indicator," never promoted to a profile — only objects that structurally match the schema (≥3 known fields, including a host field) become CONFIRMED/PARTIAL.

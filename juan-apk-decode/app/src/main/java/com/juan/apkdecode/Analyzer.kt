@@ -55,6 +55,7 @@ class AnalysisResult(
     val candidatePorts: List<Int>,
     val protocolLabels: List<String>,
     val nativeTunnelEngines: List<String>,
+    val nativeLibraries: List<NativeLibraryFinding>,
     val unsupportedNotes: List<String>
 )
 
@@ -198,6 +199,7 @@ object Analyzer {
             var skippedLarge = 0
             val oversizeDetails = mutableListOf<String>()
             val nativeTunnelEngines = mutableListOf<String>()
+            val nativeLibraries = mutableListOf<NativeLibraryFinding>()
             var cancelled = false
 
             ZipFile(temp).use { apk ->
@@ -253,6 +255,9 @@ object Analyzer {
                             continue
                         }
                         scannedBytes += bytes.size
+                        if (entry.name.startsWith("lib/") && entry.name.endsWith(".so")) {
+                            NativeElfEngine.inspect(entry.name, bytes)?.let { nativeLibraries.add(it) }
+                        }
                         when {
                             isDex -> {
                                 dexCount++
@@ -339,7 +344,7 @@ object Analyzer {
                 remoteConfigRefs = remoteRefs, dbResults = dbResults,
                 candidateHosts = agg.hosts(), candidateIps = agg.ips(), candidatePorts = agg.ports(),
                 protocolLabels = agg.protocols(), nativeTunnelEngines = nativeTunnelEngines,
-                unsupportedNotes = unsupportedNotes
+                nativeLibraries = nativeLibraries, unsupportedNotes = unsupportedNotes
             )
         } finally {
             temp.delete()
