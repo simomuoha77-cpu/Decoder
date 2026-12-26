@@ -43,6 +43,7 @@ class AnalysisResult(
     val bytesScanned: Long,
     val entriesFailed: List<String>,
     val entriesSkippedOversize: Int,
+    val oversizeEntryDetails: List<String>,
     val wasCancelled: Boolean,
     val confirmed: List<RecoveredProfile>,
     val partial: List<RecoveredProfile>,
@@ -144,6 +145,7 @@ object Analyzer {
     // 16MB of String objects — these caps intentionally stay conservative.
     private const val MAX_ENTRY_BYTES_DEX = 16 * 1024 * 1024
     private const val MAX_ENTRY_BYTES_DEFAULT = 3 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES_ASSETS = 10 * 1024 * 1024
     private const val MAX_NESTED_ENTRY_BYTES = 2 * 1024 * 1024
     private const val MAX_NESTED_ENTRIES = 500
     private const val MAX_COMPRESSION_RATIO = 300 // guards against a crafted entry claiming an
@@ -178,6 +180,7 @@ object Analyzer {
             var dexCount = 0
             var scannedBytes = 0L
             var skippedLarge = 0
+            val oversizeDetails = mutableListOf<String>()
             var cancelled = false
 
             ZipFile(temp).use { apk ->
@@ -208,9 +211,23 @@ object Analyzer {
                             failures.add("${entry.name}: rejected (extreme compression ratio, possible zip bomb)")
                             continue
                         }
-                        val limit = if (isDex) MAX_ENTRY_BYTES_DEX else MAX_ENTRY_BYTES_DEFAULT
+                        // assets/ is the most likely place a packer/protector hides its real,
+                        // encrypted payload (the thing actually worth seeing if present), so it
+                        // gets a higher cap than other resource/library entries.
+                        val limit = when {
+                            isDex -> MAX_ENTRY_BYTES_DEX
+                            entry.name.startsWith("assets/") -> MAX_ENTRY_BYTES_ASSETS
+                            else -> MAX_ENTRY_BYTES_DEFAULT
+                        }
                         val bytes = apk.getInputStream(entry).use { readBounded(it, limit) }
-                        if (bytes == null) { skippedLarge++; continue }
+                        if (bytes == null) {
+                            skippedLarge++
+                            if (oversizeDetails.size < 50) {
+                                val sizeKb = if (entry.size > 0) "${entry.size / 1024}KB" else "unknown size"
+                                oversizeDetails.add("${entry.name} ($sizeKb, over the ${limit / (1024 * 1024)}MB cap for this entry type)")
+                            }
+                            continue
+                        }
                         scannedBytes += bytes.size
                         when {
                             isDex -> {
@@ -282,7 +299,8 @@ object Analyzer {
                 apkSizeBytes = temp.length(),
                 packageName = packageName, versionName = versionName, versionCode = versionCode,
                 entryCount = entryNames.size, dexCount = dexCount, bytesScanned = scannedBytes,
-                entriesFailed = failures, entriesSkippedOversize = skippedLarge, wasCancelled = cancelled,
+                entriesFailed = failures, entriesSkippedOversize = skippedLarge,
+                oversizeEntryDetails = oversizeDetails, wasCancelled = cancelled,
                 confirmed = confirmed, partial = partial, rootWrapper = agg.rootWrapper,
                 remoteConfigRefs = remoteRefs, dbResults = dbResults,
                 candidateHosts = agg.hosts(), candidateIps = agg.ips(), candidatePorts = agg.ports(),

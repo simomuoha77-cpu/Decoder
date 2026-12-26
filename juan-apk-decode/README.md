@@ -22,6 +22,42 @@ executes the imported APK — everything here is a read of the archive's bytes.
 | 9. JSON export | `JsonExporter.kt` reproduces the reference schema's field names and root metadata (`Version`, `DefOVPNUser`, etc. when present) exactly, with provenance under a separate `_JuanApkDecodeMeta` key so it never collides with what a VPN client would read. Sensitive-looking fields (passwords, UUIDs, certs, keys) are redacted by default; a checkbox lets the user explicitly include real values, since recovering them is the whole point of the tool. |
 | 5. Profile recognition | `ProfileClassifier.kt` requires at least 3 schema fields **and** a recognised host field before anything is treated as a profile at all, then separately classifies CONFIRMED (has name + host + a protocol/port field) vs PARTIAL (missing one of those) — a bare IP/hostname found in text never becomes a profile on its own. |
 
+## NeutroVPN result (v2.3.0) — a real, completed scan with zero profiles, and why
+
+With the crash fixed, NeutroVPN now scans to completion: 1039 entries, 126 DEX files, ~36MB
+scanned, zero crashes. It still recovers **zero** confirmed or partial server profiles. That is
+now a real finding, not a bug symptom, and here's what the data actually shows:
+
+- Every recognisable string across all 126 DEX files is a generic Android/AndroidX/Firebase/Play
+  Services framework string (`android.intent.action.*`, `androidx.startup.*`,
+  `com.google.firebase.*`, `com.google.android.gms.ads`, …) — not one app-specific class or field
+  name (no `ServerIPHost`, `OVPNUser`, `V2rayUUID`, nothing resembling the schema at all) appears
+  in cleartext anywhere.
+- Protocol keywords (`SSH`, `OpenVPN`, `Hysteria`, `DNSTT`, `WebSocket`, `UDP`) are present as
+  plain strings, so the app clearly implements these tunnel types — but keywords alone carry no
+  configuration; none of them sit next to JSON-shaped data.
+- No embedded SQLite database was found, and no remote configuration/API endpoint was detected
+  either.
+- An unusually high DEX count (126) for an app with this little app-specific string content
+  recovered.
+
+v2.3.0 adds two things based on this: it now lists exactly which entries were skipped as
+oversized (4 entries were, in the last run) by name and size, since a single large file under
+`assets/` or `lib/` is the most likely place a packer hides an encrypted payload this tool can't
+see at all — and it raised the per-entry cap for `assets/` specifically (10MB, up from 3MB) since
+that is the most likely hiding place. It also now prints an explicit "possible app
+protection/packing detected" note when this exact pattern (no profiles recovered, unusually high
+DEX count, protocol keywords present but zero app-specific strings) shows up, so this conclusion
+is visible on-screen next time, not just in chat.
+
+**Honest bottom line**: this result is consistent with NeutroVPN being processed by a commercial
+Android app-protection/packer (a thin loader DEX with the real code and data encrypted and only
+decrypted in memory at runtime) — that is the most likely explanation for recovering zero
+profiles despite a complete, successful scan. It is a plausible read of the evidence, not a
+certainty, and if true, no amount of refining *this* tool's static-analysis engines will recover
+the server list — that would need actually unpacking the protected payload first, which is a
+different, substantially larger task than what this tool does.
+
 ## Memory fix (v2.2.0) — the actual cause of the OutOfMemoryError
 
 v2.1.0's crash log was the diagnostic that found this: `OutOfMemoryError` inside

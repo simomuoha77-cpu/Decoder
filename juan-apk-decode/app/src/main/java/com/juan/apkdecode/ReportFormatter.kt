@@ -36,6 +36,30 @@ object ReportFormatter {
         if (r.wasCancelled) sb.append("\n*** SCAN CANCELLED BY USER — results below are partial. ***\n")
         sb.append("\n")
 
+        if (r.oversizeEntryDetails.isNotEmpty()) {
+            sb.append("ENTRIES SKIPPED AS OVERSIZED (not scanned at all — worth checking by hand)\n")
+            sb.append("----------------------------------------------------------------------\n")
+            r.oversizeEntryDetails.forEach { sb.append(" • $it\n") }
+            if (r.entriesSkippedOversize > r.oversizeEntryDetails.size)
+                sb.append(" • … ${r.entriesSkippedOversize - r.oversizeEntryDetails.size} more\n")
+            sb.append("A large single file here — especially under assets/ or lib/ — is the most likely place a\n")
+            sb.append("packer/protector would hide an encrypted payload this tool cannot see at all.\n\n")
+        }
+
+        if (r.confirmed.isEmpty() && r.partial.isEmpty() && r.dexCount >= 20) {
+            sb.append("POSSIBLE APP PROTECTION / PACKING DETECTED (heuristic, not certain)\n")
+            sb.append("---------------------------------------------------------------------\n")
+            sb.append("This APK has an unusually high DEX file count (${r.dexCount}) for the amount of app-specific\n")
+            sb.append("content recovered, and no server-profile fields were found in cleartext anywhere, even\n")
+            sb.append("though protocol keywords are present (see below). That combination — generic Android/\n")
+            sb.append("AndroidX/Firebase framework strings everywhere, but nothing app-specific like class or field\n")
+            sb.append("names for the server list — is the common signature of a commercial app-protection/packer\n")
+            sb.append("product (e.g. one that ships a thin loader dex and keeps the real code and data encrypted,\n")
+            sb.append("decrypting it only in memory at runtime). If that is what happened here, no static analysis\n")
+            sb.append("tool — this one included — can recover the server list without first unpacking the app,\n")
+            sb.append("which is a different, much more involved task than this one.\n\n")
+        }
+
         sb.append("CONFIRMED PROFILES (${r.confirmed.size})\n--------------------------------\n")
         if (r.confirmed.isEmpty()) {
             sb.append("None recovered.\n")
