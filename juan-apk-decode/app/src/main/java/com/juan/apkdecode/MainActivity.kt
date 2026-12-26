@@ -364,11 +364,13 @@ class MainActivity : Activity() {
 
     private fun analyzeConfigText(text: String, name: String, includeSensitive: Boolean): String {
         val found = LinkedHashMap<String, RecoveredProfile>()
+        val foundTweaks = LinkedHashMap<String, RecoveredTweak>()
         val rootWrapper = ProfileClassifier.findRootWrapper(text)
         JsonFragmentFinder.findJsonObjects(text).forEach { fragment ->
             try {
                 val parsed = if (fragment.trim().startsWith("[")) JSONArray(fragment) else JSONObject(fragment)
                 ProfileClassifier.walk(parsed, name, found)
+                TweakClassifier.walk(parsed, name, foundTweaks)
             } catch (_: Exception) {}
         }
         rootWrapper?.optJSONArray("Servers")?.let { ProfileClassifier.walk(it, name, found) }
@@ -384,9 +386,13 @@ class MainActivity : Activity() {
         rootWrapper?.let { w -> for (k in ProfileSchema.ROOT_METADATA_FIELDS) if (w.has(k)) out.put(k, w.opt(k)) }
         val servers = JSONArray(); confirmed.forEach { servers.put(if (includeSensitive) it.fields else ProfileClassifier.redacted(it.fields)) }
         out.put("Servers", servers)
+        val tweakArray = JSONArray()
+        foundTweaks.values.forEach { t -> tweakArray.put(if (includeSensitive) t.fields else ProfileClassifier.redacted(t.fields)) }
+        out.put("Tweaks", tweakArray)
         val meta = JSONObject()
         meta.put("tool", "JUAN APK DECODE"); meta.put("sourceFile", name)
         meta.put("confirmedProfileCount", confirmed.size); meta.put("partialProfileCount", partial.size)
+        meta.put("recoveredTweakCount", foundTweaks.size)
         meta.put("sensitiveValuesIncluded", includeSensitive)
         out.put("_JuanApkDecodeMeta", meta)
         lastExportJson = out
@@ -399,6 +405,8 @@ class MainActivity : Activity() {
         confirmed.take(300).forEach { p -> sb.append(" • ").append(p.fields.optString("Name", "(unnamed)")).append("  ")
             .append(p.fields.optString("ServerIPHost", p.fields.optString("SlowDNSHost", ""))).append('\n') }
         if (confirmed.size > 300) sb.append(" … ${confirmed.size - 300} more — see the JSON export\n")
+        sb.append("\nRECOVERED TWEAKS (${foundTweaks.size}):\n")
+        foundTweaks.values.take(300).forEach { t -> sb.append(" • ").append(t.fields.optString("Name", t.fields.optString("name", t.fields.optString("Title", "(unnamed tweak)")))).append(" — fields: ").append(t.fields.keys().asSequence().toList().joinToString(", ")).append('\n') }
         sb.append("\nPARTIAL PROFILES (${partial.size}):\n")
         partial.take(300).forEach { p -> sb.append(" • ").append(p.fields.optString("Name", "(unnamed)"))
             .append(" — missing: ").append(p.missingFields.joinToString(", ")).append('\n') }

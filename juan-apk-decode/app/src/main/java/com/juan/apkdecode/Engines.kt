@@ -140,7 +140,7 @@ object EncodingEngine {
  * bracket-shaped noise is in the input.
  */
 object JsonFragmentFinder {
-    private val anchorKeys = setOf("Name", "ServerIPHost", "SlowDNSHost", "V2rayAddress", "ServerProtocol", "Servers")
+    private val anchorKeys = setOf("Name", "ServerIPHost", "SlowDNSHost", "V2rayAddress", "ServerProtocol", "Servers", "Tweaks", "Payload", "SNI", "BugHost", "CustomProxy", "HostHeader")
     private const val MAX_RESULTS = 500
     private const val MAX_STACK_DEPTH = 50_000 // safety cap only; ordinary config JSON nests nowhere near this deep
 

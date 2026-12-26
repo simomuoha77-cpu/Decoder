@@ -97,7 +97,7 @@ object ProfileUriEngine {
         val name = Regex("(?im)^\\s*#?\\s*\\[?\\s*([\\w .-]{2,60})\\s*]?\\s*$").find(text)?.groupValues?.get(1) ?: "OpenVPN $host"
         val f = JSONObject().put("Name", name).put("ServerIPHost", host)
             .put("ServerProtocol", "openvpn-$proto").put("TunnelType", "OpenVPN")
-            .put("ServerPort", port).put("URI", "inline:$source#openvpn")
+            .put("ServerPort", port).put("URI", "inline:$source")
         Regex("(?s)<ca>(.*?)</ca>").find(text)?.groupValues?.get(1)?.let { f.put("Default_cert", it.trim()) }
         return classify(f, source)
     }
@@ -109,7 +109,7 @@ object ProfileUriEngine {
         val port = endpoint.substringAfterLast(':', "").toIntOrNull()?.toString() ?: ""
         val f = JSONObject().put("Name", "WireGuard $host").put("ServerIPHost", host)
             .put("ServerProtocol", "wireguard").put("TunnelType", "WireGuard")
-            .put("ServerPort", port).put("URI", "inline:$source#wireguard")
+            .put("ServerPort", port).put("URI", "inline:$source")
         Regex("(?im)^\\s*PublicKey\\s*=\\s*(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let { f.put("PublicKey", it) }
         Regex("(?im)^\\s*AllowedIPs\\s*=\\s*(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let { f.put("AllowedIPs", it) }
         return classify(f, source)

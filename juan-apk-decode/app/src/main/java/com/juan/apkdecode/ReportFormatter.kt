@@ -149,6 +149,13 @@ object ReportFormatter {
                 sb.append("… ${r.partial.size - MAX_RENDERED_PROFILES} more partial profile(s) not shown here — see the JSON export for all of them.\n\n")
         }
 
+        sb.append("RECOVERED TWEAKS (${r.tweaks.size})\n-----------------------------\n")
+        if (r.tweaks.isEmpty()) sb.append("None recovered from readable APK data.\n") else r.tweaks.take(MAX_RENDERED_PROFILES).forEachIndexed { i, t ->
+            val name = listOf("Name", "name", "Title", "title", "label").firstNotNullOfOrNull { k -> t.fields.optString(k).takeIf { it.isNotBlank() && it != "null" } } ?: "(unnamed tweak)"
+            sb.append("${i + 1}. $name\n   Fields: ${t.fields.keys().asSequence().toList().joinToString(", ")}\n   Source: ${t.sourceHint}\n")
+        }
+        sb.append("\n")
+
         sb.append("CONFIGURATION REFERENCES (${r.remoteConfigRefs.size})\n---------------------------------------\n")
         if (r.remoteConfigRefs.isEmpty()) {
             sb.append("No remote configuration endpoints detected.\n")

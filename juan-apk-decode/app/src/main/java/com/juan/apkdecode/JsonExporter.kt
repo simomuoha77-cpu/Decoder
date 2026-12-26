@@ -31,6 +31,12 @@ object JsonExporter {
         }
         out.put("Servers", servers)
 
+        val tweaks = JSONArray()
+        result.tweaks.forEach { tweak ->
+            tweaks.put(if (includeSensitiveValues) tweak.fields else ProfileClassifier.redacted(tweak.fields))
+        }
+        out.put("Tweaks", tweaks)
+
         val partialArray = JSONArray()
         result.partial.forEach { profile ->
             val entry = JSONObject()
@@ -64,6 +70,8 @@ object JsonExporter {
         meta.put("scanCancelledEarly", result.wasCancelled)
         meta.put("confirmedProfileCount", result.confirmed.size)
         meta.put("partialProfileCount", result.partial.size)
+        meta.put("recoveredTweakCount", result.tweaks.size)
+        meta.put("recoveredTweaks", JSONArray().apply { result.tweaks.forEach { t -> put(JSONObject().put("fields", if (includeSensitiveValues) t.fields else ProfileClassifier.redacted(t.fields)).put("sourceEntry", t.sourceHint)) } })
         val nativeArray = JSONArray()
         result.nativeLibraries.forEach { lib ->
             val item = JSONObject()

@@ -172,3 +172,33 @@ data class RemoteConfigReference(val value: String, val kind: String)
 
 /** A table/column pair found in an embedded SQLite database that looks configuration-related. */
 data class DbFinding(val table: String, val rowCount: Int, val matchedColumns: List<String>)
+
+
+/** A tweak is kept separate from a server: it may contain a payload/SNI/proxy template but no endpoint. */
+data class RecoveredTweak(val fields: JSONObject, val sourceHint: String)
+
+object TweakClassifier {
+    private val tweakKeys = setOf("payload", "payloadtext", "custompayload", "sni", "snihost", "bughost", "bug_host", "customproxy", "proxyhost", "hostheader", "request", "requestdata", "tweak", "tweakname", "tweakcontent", "httpmethod", "frontinghost")
+    private const val MAX_TWEAKS = 2000
+
+    fun walk(value: Any?, sourceHint: String, out: MutableMap<String, RecoveredTweak>) {
+        if (out.size >= MAX_TWEAKS) return
+        when (value) {
+            is JSONObject -> {
+                val keys = value.keys().asSequence().toList()
+                val hasTweakData = keys.any { it.lowercase() in tweakKeys }
+                val name = listOf("Name", "name", "Title", "title", "label", "tweakName", "tweak_name").firstNotNullOfOrNull { k ->
+                    value.optString(k).takeIf { it.isNotBlank() && it != "null" }
+                }
+                if (hasTweakData && name != null) {
+                    val copy = JSONObject()
+                    keys.forEach { k -> copy.put(k, value.opt(k)) }
+                    val id = "$name|${sourceHint}|${copy.toString().hashCode()}"
+                    out.putIfAbsent(id, RecoveredTweak(copy, sourceHint))
+                }
+                keys.forEach { walk(value.opt(it), sourceHint, out) }
+            }
+            is JSONArray -> for (i in 0 until value.length()) walk(value.opt(i), sourceHint, out)
+        }
+    }
+}
