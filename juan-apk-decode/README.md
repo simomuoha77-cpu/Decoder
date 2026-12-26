@@ -157,3 +157,9 @@ and report real, verified results instead of a description of what the code is s
 - Credential-like fields are redacted in the UI report and in JSON export unless the user
   explicitly opts in to including real values for the files they are scanning on their own
   device — nothing is ever uploaded anywhere by this app.
+
+## Automatic online configuration retrieval (v2.6.0)
+
+After static APK analysis, JUAN APK DECODE now identifies likely public HTTPS configuration-document references. If eligible references are found, the app offers a one-tap fetch confirmation; no URL needs to be copied or typed. The fetcher performs anonymous read-only HTTPS GET requests only, does not send credentials/cookies/API keys, does not follow redirects, and caps each response at 2 MiB. HTTP 401/403 is reported as requiring authorized access. Retrieved JSON profile-shaped objects are validated with the same profile classifier and merged into the JSON export. Ordinary endpoints, SDK-only references and non-HTTPS URLs are not automatically contacted.
+
+This is not a universal VPN backend client: authenticated APIs, SDK-mediated services, dynamically generated responses, encrypted payloads without authorized keys, and provider-specific request signing require the service owner's documented integration details.

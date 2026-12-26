@@ -1,6 +1,7 @@
 package com.juan.apkdecode
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -60,16 +61,12 @@ class MainActivity : Activity() {
             textSize = 25f; setTextColor(Color.WHITE); setTypeface(null, android.graphics.Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Automatic configuration discovery  •  APK / TXT / JSON"
+            text = "Static VPN server configuration extractor  •  APK / TXT / JSON"
             textSize = 13f; setTextColor(Color.rgb(32, 200, 120)); setPadding(0, dp(5), 0, dp(16))
         })
 
-        root.addView(actionButton("OPEN APK FILE — AUTO SCAN", "APK"))
+        root.addView(actionButton("OPEN APK FILE", "APK"))
         root.addView(actionButton("OPEN TXT / JSON CONFIG", "TEXT"))
-        root.addView(TextView(this).apply {
-            text = "APK import automatically scans embedded files, DEX strings, native libraries and configuration/API references. Discovered URLs are classified in the report; private endpoints are not contacted without verified authorization."
-            textSize = 11f; setTextColor(Color.rgb(160, 180, 168)); setPadding(0, dp(2), 0, dp(10))
-        })
 
         includeSensitiveCheck = CheckBox(this).apply {
             text = "Include real credential/key values in exported JSON (off = redacted)"
@@ -176,7 +173,7 @@ class MainActivity : Activity() {
         scanCancelled.set(false)
         scanRunning = true
         setScanningUi(true)
-        output.text = "APK imported: $name\nAutomatic configuration-source discovery started.\nScanning local resources, DEX, native libraries and API references…"
+        output.text = "Starting analysis of $name …"
         val includeSensitive = includeSensitiveCheck.isChecked // read on the UI thread before the worker starts
         Thread {
             val listener = object : ScanListener {
@@ -193,7 +190,7 @@ class MainActivity : Activity() {
                 val result = Analyzer.analyze(this, uri, name, listener)
                 val exportJson = JsonExporter.build(result, includeSensitive)
                 val report = ReportFormatter.format(result)
-                showResult(exportJson, report)
+                offerAutomaticOnlineUpdate(result, exportJson, report, includeSensitive)
             } catch (t: Throwable) {
                 // Throwable, not Exception: an OutOfMemoryError or StackOverflowError from
                 // scanning a large/adversarial APK must still produce a visible message instead
@@ -202,6 +199,79 @@ class MainActivity : Activity() {
                 showResult(null, crashMessage(t))
             }
         }.start()
+    }
+
+
+    /** Offer one-tap retrieval for discovered public HTTPS config documents; no URL typing is required. */
+    private fun offerAutomaticOnlineUpdate(
+        result: AnalysisResult,
+        exportJson: JSONObject,
+        report: String,
+        includeSensitive: Boolean
+    ) {
+        val urls = OnlineConfigEngine.eligibleReferences(result.remoteConfigRefs)
+        runOnUiThread {
+            if (urls.isEmpty()) {
+                showResult(exportJson, report + "\n\nAUTOMATIC ONLINE UPDATE\n------------------------\n" +
+                    "No eligible public HTTPS configuration document was identified. SDK-only references, ordinary endpoints, authenticated services and non-HTTPS URLs are not fetched automatically.\n")
+                return@runOnUiThread
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Configuration sources discovered")
+                .setMessage("Found ${urls.size} likely public HTTPS configuration URL(s).\n\nFetch these read-only public documents now? No credentials or authentication data will be sent.")
+                .setNegativeButton("NOT NOW") { _, _ ->
+                    showResult(exportJson, report + "\n\nONLINE UPDATE: Skipped by user.\n")
+                }
+                .setPositiveButton("FETCH CONFIG") { _, _ ->
+                    progressBar.visibility = android.view.View.VISIBLE
+                    progressLabel.text = "Fetching discovered public configuration documents…"
+                    Thread {
+                        val fetched = OnlineConfigEngine.fetchPublicDocuments(urls)
+                        val combined = LinkedHashMap<String, RecoveredProfile>()
+                        result.confirmed.forEach { p -> combined[profileKey(p)] = p }
+                        result.partial.forEach { p -> combined.putIfAbsent(profileKey(p), p) }
+                        fetched.flatMap { it.profiles }.forEach { p ->
+                            val key = profileKey(p)
+                            val old = combined[key]
+                            if (old == null || (old.status == ProfileStatus.PARTIAL && p.status == ProfileStatus.CONFIRMED)) combined[key] = p
+                        }
+                        val confirmed = combined.values.filter { it.status == ProfileStatus.CONFIRMED }
+                        val partial = combined.values.filter { it.status == ProfileStatus.PARTIAL }
+                        val mergedJson = JSONObject(exportJson.toString())
+                        val servers = org.json.JSONArray()
+                        confirmed.forEach { p -> servers.put(if (includeSensitive) p.fields else ProfileClassifier.redacted(p.fields)) }
+                        mergedJson.put("Servers", servers)
+                        val meta = mergedJson.optJSONObject("_JuanApkDecodeMeta") ?: JSONObject()
+                        meta.put("confirmedProfileCount", confirmed.size)
+                        meta.put("partialProfileCount", partial.size)
+                        meta.put("onlineDocumentsChecked", urls.size)
+                        meta.put("onlineDocumentsRetrieved", fetched.count { it.status == "RETRIEVED" || it.status == "RETRIEVED_UNRECOGNIZED" })
+                        meta.put("onlineFetchResults", org.json.JSONArray().apply {
+                            fetched.forEach { f -> put(JSONObject().put("url", f.url).put("status", f.status).put("bytes", f.bytes).put("detail", f.detail)) }
+                        })
+                        mergedJson.put("_JuanApkDecodeMeta", meta)
+                        val summary = buildString {
+                            append("\n\nAUTOMATIC ONLINE CONFIGURATION UPDATE\n----------------------------------------\n")
+                            fetched.forEach { f -> append("• ${f.status}: ${f.url} — ${f.detail}\n") }
+                            append("\nTOTAL VERIFIED PROFILES: ${confirmed.size}\nPARTIAL PROFILES: ${partial.size}\n")
+                            append("Only actual profile-shaped objects from returned documents are counted.\n")
+                        }
+                        runOnUiThread {
+                            progressBar.visibility = android.view.View.GONE
+                            progressLabel.text = "Online discovery complete — ${confirmed.size} confirmed profile(s)"
+                            showResult(mergedJson, report + summary)
+                        }
+                    }.start()
+                }
+                .setOnCancelListener { showResult(exportJson, report + "\n\nONLINE UPDATE: Cancelled.\n") }
+                .show()
+        }
+    }
+
+    private fun profileKey(profile: RecoveredProfile): String {
+        val f = profile.fields
+        return listOf(f.optString("Name"), f.optString("ServerIPHost", f.optString("SlowDNSHost", f.optString("V2rayAddress"))), f.optString("ServerProtocol"))
+            .joinToString("|")
     }
 
     /** Posts the finished scan result to the UI thread, itself defensively wrapped: a failure
