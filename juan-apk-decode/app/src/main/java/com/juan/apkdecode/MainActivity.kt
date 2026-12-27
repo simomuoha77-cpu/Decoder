@@ -244,10 +244,20 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "No installed applications were found.", Toast.LENGTH_LONG).show()
                 return
             }
+            // Deliberately no .setMessage() here: combining a message with .setItems() on the
+            // same AlertDialog is unreliable across Android versions - one or the other can
+            // silently fail to render (observed: the list vanished, only the message showed).
+            // The explanation goes in a Toast first instead, then a plain list dialog.
+            Toast.makeText(
+                this,
+                "Only the app you pick is touched. While capture runs, ITS connections will not " +
+                    "actually succeed — this watches the handshake, it does not let the connection " +
+                    "through. Stop capture to restore it.",
+                Toast.LENGTH_LONG
+            ).show()
             val labels = apps.map { "${pm.getApplicationLabel(it)}  (${it.packageName})" }.toTypedArray()
             AlertDialog.Builder(this)
                 .setTitle("Capture which app's connections?")
-                .setMessage("Only this one app's traffic is touched. While capture is running that app's connections will NOT actually succeed — this watches the handshake, it does not let the connection through. Stop capture to restore it.")
                 .setItems(labels) { _, which -> startCaptureFlow(apps[which].packageName) }
                 .setNegativeButton("CANCEL", null)
                 .show()
