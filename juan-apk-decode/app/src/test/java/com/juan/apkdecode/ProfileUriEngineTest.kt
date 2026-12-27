@@ -46,4 +46,23 @@ class ProfileUriEngineTest {
         assertEquals(ProfileStatus.PARTIAL, result[0].status)
         assertTrue(result[0].reason!!.contains("placeholder"))
     }
+
+    @Test fun hostWithNonAsciiScriptGarbageIsRejectedAsNoise() {
+        // A real DEX string pool holds 50,000+ unrelated strings; a short scheme prefix like
+        // "ss://" or "wg://" can coincidentally appear inside one of them (obfuscated code,
+        // base64 data, etc.) and still parse as a syntactically valid URI. When the resulting
+        // "host" is script-mixed garbage rather than an ordinary hostname or IP, it is not a
+        // real server address and must not be reported as one, confirmed or partial.
+        val garbageHost = "wg://\u03e7\u041b.invalid:51820#test"
+        assertTrue(ProfileUriEngine.parseText(garbageHost, "fixture.txt").isEmpty())
+    }
+
+    @Test fun plausibleHostsAreStillAccepted() {
+        assertTrue(HostPlausibility.isPlausibleHost("vpn.example.net"))
+        assertTrue(HostPlausibility.isPlausibleHost("203.0.113.5"))
+        assertTrue(HostPlausibility.isPlausibleHost("2001:db8::1"))
+        assertFalse(HostPlausibility.isPlausibleHost("999.1.1.1"))
+        assertFalse(HostPlausibility.isPlausibleHost(""))
+        assertFalse(HostPlausibility.isPlausibleHost("h\u0001st"))
+    }
 }

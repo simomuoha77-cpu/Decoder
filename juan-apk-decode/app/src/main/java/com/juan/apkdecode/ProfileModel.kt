@@ -72,6 +72,32 @@ object PlaceholderValues {
     }
 }
 
+/**
+ * A share-link scheme like "ss://" or "wg://" is only a few characters long, and a DEX string
+ * pool can hold 50,000+ unrelated strings (library boilerplate, obfuscated identifiers, base64
+ * blobs). A short scheme prefix can coincidentally appear inside an unrelated string, and
+ * java.net.URI will often still parse the remainder into *something* syntactically valid —
+ * producing a "host" that was never a real server address at all, just noise that happened to
+ * parse. This check raises the bar for what counts as a plausible host before it is reported as
+ * a profile, the same way PlaceholderValues raises the bar for what counts as a real one.
+ */
+object HostPlausibility {
+    private val ipv4 = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
+    private val domainLabel = Regex("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+    fun isPlausibleHost(host: String): Boolean {
+        val h = host.trim()
+        if (h.isEmpty() || h.length > 253) return false
+        // Every character must be an ordinary hostname/IP character; a single byte outside this
+        // set (control characters, non-Latin script mixed in, punctuation other than . and -)
+        // is a strong sign the match is decompiled noise, not a real address.
+        if (!h.all { it.isLetterOrDigit() && it.code < 128 || it == '.' || it == '-' || it == ':' }) return false
+        if (ipv4.matches(h)) return h.split('.').all { (it.toIntOrNull() ?: -1) in 0..255 }
+        if (h.contains(':')) return true // bracket-stripped IPv6 literal; already URI-validated
+        return h.split('.').all { it.isNotEmpty() && domainLabel.matches(it) }
+    }
+}
+
 data class RecoveredProfile(
     val status: ProfileStatus,
     val fields: JSONObject,

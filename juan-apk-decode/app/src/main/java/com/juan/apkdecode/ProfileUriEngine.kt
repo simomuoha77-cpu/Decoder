@@ -125,6 +125,10 @@ object ProfileUriEngine {
         val protocol = fields.optString("ServerProtocol", "")
         val port = fields.optString("ServerPort", "")
         if (host.isBlank() || protocol.isBlank()) return null
+        // A share-link scheme is short enough to coincidentally match inside an unrelated DEX
+        // string; reject it here rather than report a host that was never really a server
+        // address (see HostPlausibility doc comment).
+        if (!HostPlausibility.isPlausibleHost(host)) return null
         val missing = mutableListOf<String>()
         if (port.isBlank()) missing.add("ServerPort")
         if (PlaceholderValues.isPlaceholderHost(host)) missing.add("ServerIPHost (placeholder value: $host)")
