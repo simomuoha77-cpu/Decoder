@@ -11,8 +11,8 @@ android {
         applicationId = "com.juan.apkdecode"
         minSdk = 23
         targetSdk = 35
-        versionCode = 18
-        versionName = "2.14.1"
+        versionCode = 19
+        versionName = "2.15.0"
     }
 
     compileOptions {

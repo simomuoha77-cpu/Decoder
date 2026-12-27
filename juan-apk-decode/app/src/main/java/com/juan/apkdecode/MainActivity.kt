@@ -507,9 +507,18 @@ class MainActivity : Activity() {
         val includeSensitive = includeSensitiveCheck.isChecked // read on the UI thread before the worker starts
         Thread {
             val report = try {
-                val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: error("Cannot open selected file")
-                analyzeConfigText(text, name, includeSensitive)
+                // MMKV store files are binary (Tencent's memory-mapped key-value format, used
+                // by apps like REG Tunnel VPN to cache their configuration/selected server). Text
+                // decoding would corrupt them, so they're detected and parsed by MmkvEngine
+                // before falling back to the ordinary text/JSON config path.
+                if (MmkvEngine.looksLikeMmkvStoreFile(bytes)) {
+                    analyzeMmkvFile(bytes, name, includeSensitive)
+                } else {
+                    val text = String(bytes, Charsets.UTF_8)
+                    analyzeConfigText(text, name, includeSensitive)
+                }
             } catch (t: Throwable) {
                 CrashLog.write(this, t)
                 crashMessage(t)
@@ -522,6 +531,46 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun analyzeMmkvFile(bytes: ByteArray, name: String, includeSensitive: Boolean): String {
+        val result = MmkvEngine.parse(bytes)
+        val sb = StringBuilder()
+        sb.append("MMKV STORE FILE — $name\n")
+        sb.append("--------------------------------------------------------------\n")
+        if (!result.recognized) {
+            sb.append("NOT PARSED: ${result.note}\n")
+            return sb.toString()
+        }
+        sb.append("Recognized MMKV store. ${result.entries.size} key/value record(s) read.\n")
+        if (result.note != null) sb.append("Note: ${result.note}\n")
+        sb.append("\n")
+
+        // Any entry whose value is itself JSON (e.g. a cached "configData" blob) gets re-scanned
+        // through the same profile/tweak classifiers used elsewhere, so a real cached Servers[]
+        // or Networks[] record is reported the same way as everywhere else in this tool.
+        val found = LinkedHashMap<String, RecoveredProfile>()
+        val foundTweaks = LinkedHashMap<String, RecoveredTweak>()
+        for (entry in result.entries) {
+            sb.append("KEY: ${entry.key}\n")
+            sb.append("  ${entry.display.take(2000)}\n\n")
+            try {
+                JsonFragmentFinder.findJsonObjects(entry.display).forEach { fragment ->
+                    val parsed = if (fragment.trim().startsWith("[")) JSONArray(fragment) else JSONObject(fragment)
+                    ProfileClassifier.walk(parsed, "mmkv:${entry.key}", found)
+                }
+            } catch (_: Throwable) { /* this value just isn't JSON - already shown above verbatim */ }
+        }
+
+        if (found.isNotEmpty()) {
+            sb.append("--------------------------------------------------------------\n")
+            sb.append("RECOVERED FROM CACHED MMKV DATA:\n")
+            found.values.forEach { p ->
+                val toShow = if (includeSensitive) p.fields else ProfileClassifier.redacted(p.fields)
+                sb.append("[${p.status}] ${toShow.optString("Name", "(unnamed)")}: ${toShow}\n")
+            }
+        }
+        return sb.toString()
     }
 
     private fun analyzeConfigText(text: String, name: String, includeSensitive: Boolean): String {

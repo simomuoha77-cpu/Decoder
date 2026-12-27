@@ -251,6 +251,27 @@ class CaptureVpnService : VpnService() {
             note = "no reply sent; this exposes the destination only"))
     }
 
+    /** Renders captured plaintext bytes as readable text - this is the actual tweak content
+     *  (an HTTP CONNECT request, a custom Host header, an injection payload) when the app did
+     *  not use TLS for this connection. Non-printable bytes become '.', never dropped, so the
+     *  real byte layout (including deliberate placeholders like "[crlf]") stays visible. */
+    private fun printablePreview(bytes: ByteArray): String? {
+        val cap = minOf(bytes.size, 2000)
+        if (cap == 0) return null
+        val sb = StringBuilder(cap)
+        var printableCount = 0
+        for (i in 0 until cap) {
+            val b = bytes[i].toInt() and 0xFF
+            if (b == '\r'.code || b == '\n'.code) { sb.append(if (b == '\n'.code) "\\n" else "\\r") }
+            else if (b in 0x20..0x7E) { sb.append(b.toChar()); printableCount++ }
+            else sb.append('.')
+        }
+        // If almost nothing in here is printable, this is binary data (TLS application data
+        // under an unrecognized record type, raw encrypted bytes, etc.) - not a real tweak.
+        if (printableCount < cap / 4) return null
+        return sb.toString()
+    }
+
     private fun u16(buf: ByteArray, i: Int): Int = ((buf[i].toInt() and 0xFF) shl 8) or (buf[i + 1].toInt() and 0xFF)
     private fun u32(buf: ByteArray, i: Int): Long =
         (((buf[i].toLong() and 0xFF) shl 24) or ((buf[i + 1].toLong() and 0xFF) shl 16) or
@@ -332,9 +353,16 @@ class CaptureVpnService : VpnService() {
             } catch (t: Throwable) {
                 log("SNI parse error for $key (destination already logged): $t")
             }
-            if (sni != null || flow.buffer.size() >= MAX_FLOW_BUFFER_BYTES) {
-                addEvent(CapturedEvent("TCP", flow.destIp, flow.destPort, sni = sni,
-                    note = if (sni == null) "no SNI found in first ${flow.buffer.size()} bytes (not TLS, or SNI absent)" else null))
+            // A "tweak" (an HTTP CONNECT request, custom headers, an injection payload with
+            // [host]/[crlf]/[split] placeholders) is the opposite of TLS: it's plaintext sent
+            // before any encryption, so it's already fully readable the moment it arrives. If
+            // the first byte isn't 0x16 (TLS Handshake), this almost certainly IS the payload -
+            // report it right away rather than waiting for more data that may never come.
+            val isTls = bytes.isNotEmpty() && (bytes[0].toInt() and 0xFF) == 0x16
+            val preview = if (!isTls && bytes.isNotEmpty()) printablePreview(bytes) else null
+            if (sni != null || preview != null || flow.buffer.size() >= MAX_FLOW_BUFFER_BYTES) {
+                addEvent(CapturedEvent("TCP", flow.destIp, flow.destPort, sni = sni, payloadPreview = preview,
+                    note = if (sni == null && preview == null) "no SNI or readable payload found in first ${flow.buffer.size()} bytes" else null))
                 try {
                     sendTcp(output, srcIp, dstIp, dstPort, srcPort, flow.ourSeq, flow.expectedClientSeq,
                         synFlag = false, ackFlag = true, rstFlag = true, payload = ByteArray(0))

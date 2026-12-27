@@ -14,6 +14,7 @@ data class CapturedEvent(
     val destPort: Int,
     val sni: String? = null,      // TLS server_name, when a ClientHello was captured (TCP only)
     val dnsQueryName: String? = null, // hostname being resolved, when this was a DNS query (UDP/53)
+    val payloadPreview: String? = null, // real plaintext payload bytes - the actual tweak content
     val note: String? = null,     // e.g. "handshake not completed - destination only"
     val timestampMs: Long = System.currentTimeMillis()
 ) {
@@ -24,6 +25,7 @@ data class CapturedEvent(
         o.put("destPort", destPort)
         if (sni != null) o.put("tlsServerName", sni)
         if (dnsQueryName != null) o.put("dnsQueryName", dnsQueryName)
+        if (payloadPreview != null) o.put("rawPayloadPreview", payloadPreview)
         if (note != null) o.put("note", note)
         o.put("timestampMs", timestampMs)
         return o
@@ -35,6 +37,7 @@ data class CapturedEvent(
         if (sni != null) sb.append("  [TLS SNI: $sni]")
         if (dnsQueryName != null) sb.append("  [DNS query: $dnsQueryName]")
         if (note != null) sb.append("  ($note)")
+        if (payloadPreview != null) sb.append("\n    RAW PAYLOAD (this is the tweak, verbatim): ").append(payloadPreview)
         return sb.toString()
     }
 }

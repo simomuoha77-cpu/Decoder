@@ -74,7 +74,12 @@ class AnalysisResult(
  */
 private val KNOWN_TUNNEL_ENGINE_BASENAMES = listOf(
     "xray", "v2ray", "hysteria", "hysteria1", "hysteria2", "dnstt", "openvpn", "wireguard", "wg",
-    "shadowsocks", "ss-local", "trojan", "naiveproxy", "clash", "sing-box", "gost", "tuic", "juicity"
+    "shadowsocks", "ss-local", "trojan", "naiveproxy", "clash", "sing-box", "gost", "tuic", "juicity",
+    // "gojni" is the generic gomobile/gobind Go-runtime bridge library name - it's how apps like
+    // REG Tunnel VPN embed their native config-transform routine (e.g. "Libv2ray.do_()"); seeing
+    // it confirms native Go code is present, even though decompiling what it actually does is a
+    // disassembly task this static analyzer does not attempt.
+    "gojni"
 )
 
 /**
@@ -227,6 +232,7 @@ object Analyzer {
             var skippedLarge = 0
             val oversizeDetails = mutableListOf<String>()
             val nativeTunnelEngines = mutableListOf<String>()
+            val unsupportedNotesEarly = mutableListOf<String>()
             val nativeLibraries = mutableListOf<NativeLibraryFinding>()
             val dexAnalyses = mutableListOf<DexFileAnalysis>()
             var cancelled = false
@@ -234,6 +240,28 @@ object Analyzer {
             ZipFile(temp).use { apk ->
                 val allEntries = java.util.Collections.list(apk.entries()).filter { !it.isDirectory }
                 val total = allEntries.size
+
+                // A split APK bundle (.apks/.xapk, or a base.apk with sibling split_*.apk files
+                // extracted together) contains several *.apk entries rather than classes.dex /
+                // lib/ / res/ directly. This file's own native libraries - and therefore any
+                // native config-transform routine like REG Tunnel's "Libv2ray.do_()" - can live
+                // in a DIFFERENT split than the one actually opened. Detect and say so plainly
+                // rather than silently reporting "no native libraries" when a split was missed.
+                val innerApkEntries = allEntries.filter { it.name.endsWith(".apk", ignoreCase = true) }
+                val isSplitBundle = innerApkEntries.size >= 2
+
+                if (isSplitBundle) {
+                    unsupportedNotesEarly.add(
+                        "This file looks like a split APK bundle (.apks/.xapk), not a single APK: " +
+                        "it contains ${innerApkEntries.size} inner .apk entries (${innerApkEntries.take(10).joinToString { it.name }}" +
+                        (if (innerApkEntries.size > 10) ", ..." else "") + "). " +
+                        "Each split is analyzed separately below as its own nested archive; a native library " +
+                        "(e.g. an ABI-specific split carrying libv2ray.so/libgojni.so) that lives in a split " +
+                        "other than base.apk will only be found if that split's own entries are large enough " +
+                        "to be scanned (see per-entry size limits in ANALYSIS LIMITS) - for best results, open " +
+                        "each split .apk individually as well if this summary looks incomplete."
+                    )
+                }
                 for ((index, entry) in allEntries.withIndex()) {
                     if (listener.isCancelled()) { cancelled = true; break }
                     entryNames.add(entry.name)
@@ -352,6 +380,7 @@ object Analyzer {
             val remoteRefs = agg.remoteRefs()
 
             val unsupportedNotes = mutableListOf<String>()
+            unsupportedNotes.addAll(unsupportedNotesEarly)
             if (dexCount == 0) unsupportedNotes.add("No classes.dex entries were found or readable; DEX-based evidence is unavailable for this APK.")
             if (confirmed.isEmpty() && partial.isEmpty() && remoteRefs.isNotEmpty()) {
                 unsupportedNotes.add("No server profile objects were recovered from the APK contents, but references to a remote configuration source were found. This app likely fetches its server list at runtime rather than shipping it inside the APK; such configuration cannot be recovered by static analysis alone.")
