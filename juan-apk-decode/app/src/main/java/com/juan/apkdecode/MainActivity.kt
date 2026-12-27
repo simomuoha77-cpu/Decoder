@@ -6,7 +6,10 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.net.Uri
+import android.net.VpnService
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
@@ -35,6 +38,10 @@ class MainActivity : Activity() {
 
     private val requestOpen = 4101
     private val requestSave = 4102
+    private val requestVpnPrepare = 4103
+    private var pendingCapturePackage: String? = null
+    private var captureDialog: AlertDialog? = null
+    private var capturePollHandler: Handler? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,6 +76,15 @@ class MainActivity : Activity() {
         root.addView(actionButton("OPEN APK FILE", "APK"))
         root.addView(actionButton("SCAN INSTALLED APP", "INSTALLED"))
         root.addView(actionButton("IMPORT UPDATE RESPONSE / CONFIG", "TEXT"))
+
+        root.addView(Button(this).apply {
+            text = "CAPTURE LIVE CONNECTIONS (EXPERIMENTAL)"
+            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(120, 70, 20))
+            setOnClickListener {
+                if (scanRunning) { Toast.makeText(this@MainActivity, "A scan is already running", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+                showCaptureAppPicker()
+            }
+        }, matchWrap())
 
         includeSensitiveCheck = CheckBox(this).apply {
             text = "Include real credential/key values in exported JSON (off = redacted)"
@@ -135,6 +151,16 @@ class MainActivity : Activity() {
     @Deprecated("Legacy document picker callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestVpnPrepare) {
+            val pkg = pendingCapturePackage
+            pendingCapturePackage = null
+            if (resultCode == RESULT_OK && pkg != null) {
+                launchCaptureDialog(pkg)
+            } else {
+                Toast.makeText(this, "VPN permission was not granted — capture needs it to run.", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         when (requestCode) {
@@ -204,6 +230,132 @@ class MainActivity : Activity() {
         } catch (t: Throwable) {
             Toast.makeText(this, "Could not list installed apps: ${t.message}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    // ---------------------------------------------------------------- live capture (experimental) ----
+
+    private fun showCaptureAppPicker() {
+        try {
+            val pm = packageManager
+            val apps = pm.getInstalledApplications(0)
+                .filter { it.packageName != packageName && it.sourceDir.isNotBlank() }
+                .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+            if (apps.isEmpty()) {
+                Toast.makeText(this, "No installed applications were found.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val labels = apps.map { "${pm.getApplicationLabel(it)}  (${it.packageName})" }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("Capture which app's connections?")
+                .setMessage("Only this one app's traffic is touched. While capture is running that app's connections will NOT actually succeed — this watches the handshake, it does not let the connection through. Stop capture to restore it.")
+                .setItems(labels) { _, which -> startCaptureFlow(apps[which].packageName) }
+                .setNegativeButton("CANCEL", null)
+                .show()
+        } catch (t: Throwable) {
+            Toast.makeText(this, "Could not list installed apps: ${t.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startCaptureFlow(pkg: String) {
+        val prepareIntent = VpnService.prepare(this)
+        if (prepareIntent != null) {
+            pendingCapturePackage = pkg
+            startActivityForResult(prepareIntent, requestVpnPrepare)
+        } else {
+            launchCaptureDialog(pkg)
+        }
+    }
+
+    private fun launchCaptureDialog(pkg: String) {
+        val intent = Intent(this, CaptureVpnService::class.java).apply {
+            putExtra(CaptureVpnService.EXTRA_TARGET_PACKAGE, pkg)
+        }
+        startService(intent)
+
+        val view = TextView(this).apply {
+            text = "Starting capture for $pkg …\nOpen that app now and try to connect."
+            setTextIsSelectable(true); setPadding(dp(16), dp(16), dp(16), dp(16))
+            setTextColor(Color.rgb(225, 232, 227))
+        }
+        val scroll = ScrollView(this).apply { addView(view) }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Live capture — $pkg")
+            .setView(scroll)
+            .setPositiveButton("STOP & SHOW REPORT", null) // listener attached below to avoid auto-dismiss
+            .setNeutralButton("VIEW DIAGNOSTIC LOG") { _, _ -> showDiagnosticLog() }
+            .setCancelable(false)
+            .create()
+        captureDialog = dialog
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            stopCaptureAndShowReport(pkg)
+            dialog.dismiss()
+        }
+
+        val handler = Handler(Looper.getMainLooper())
+        capturePollHandler = handler
+        val poll = object : Runnable {
+            override fun run() {
+                val events = synchronized(CaptureVpnService.events) { CaptureVpnService.events.toList() }
+                view.text = if (events.isEmpty()) {
+                    "Capturing for $pkg — no connections observed yet.\nOpen that app and try to connect."
+                } else {
+                    buildString {
+                        append("Capturing for $pkg — ${events.size} connection attempt(s) observed:\n\n")
+                        events.takeLast(200).forEach { append("• ").append(it.describe()).append('\n') }
+                    }
+                }
+                if (CaptureVpnService.running.get()) handler.postDelayed(this, 1000)
+            }
+        }
+        handler.post(poll)
+    }
+
+    private fun stopCaptureAndShowReport(pkg: String) {
+        capturePollHandler = null
+        startService(Intent(this, CaptureVpnService::class.java).setAction(CaptureVpnService.ACTION_STOP))
+        val events = synchronized(CaptureVpnService.events) { CaptureVpnService.events.toList() }
+
+        val sb = StringBuilder()
+        sb.append("LIVE CAPTURE (EXPERIMENTAL) — $pkg\n")
+        sb.append("--------------------------------------------------------------\n")
+        sb.append("This is runtime network data observed while the app ran, NOT recovered from the APK file.\n")
+        sb.append("While capture ran, this app's own connections did not actually succeed — only the\n")
+        sb.append("destination and, where TLS was used, the real server hostname were captured.\n\n")
+        if (events.isEmpty()) {
+            sb.append("No connection attempts were observed. Either the app made no network attempt while\n" +
+                "capture was running, or nothing reached this device's network stack — try again and make\n" +
+                "sure to actually use the app (open it, tap connect) while the dialog is showing.\n")
+        } else {
+            val distinctDestinations = events.map { "${it.destIp}:${it.destPort}" }.distinct()
+            sb.append("DISTINCT DESTINATIONS (${distinctDestinations.size}):\n")
+            events.forEach { sb.append(" • ").append(it.describe()).append('\n') }
+        }
+
+        val merged = JSONObject(lastExportJson?.toString() ?: "{}")
+        val liveArray = org.json.JSONArray()
+        events.forEach { liveArray.put(it.toJson()) }
+        val meta = merged.optJSONObject("_JuanApkDecodeMeta") ?: JSONObject()
+        meta.put("liveCaptureTargetPackage", pkg)
+        meta.put("liveCaptureEvents", liveArray)
+        meta.put("liveCaptureNote", "Runtime-observed network destinations, not statically recovered from the APK. Connections were watched, not actually allowed through.")
+        merged.put("_JuanApkDecodeMeta", meta)
+        lastExportJson = merged
+
+        latestReportText = sb.toString() + "\n\n" + latestReportText
+        output.text = latestReportText
+        Toast.makeText(this, "Capture stopped — normal connectivity restored for $pkg.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showDiagnosticLog() {
+        val file = CaptureVpnService.diagnosticLogFile(this)
+        val text = if (file.exists()) file.readText().takeLast(20_000) else "(no diagnostic log yet)"
+        AlertDialog.Builder(this)
+            .setTitle("Capture diagnostic log")
+            .setMessage(if (text.isBlank()) "(empty)" else text)
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun startApkScan(name: String, analyze: (ScanListener) -> AnalysisResult) {

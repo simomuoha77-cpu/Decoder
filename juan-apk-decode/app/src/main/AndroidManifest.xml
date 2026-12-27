@@ -14,5 +14,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- No foregroundServiceType: this service never calls startForeground(). Android
+             shows its own persistent "VPN connected" notification automatically for any
+             active VpnService, which is the visible indicator while capture is running. -->
+        <service android:name=".CaptureVpnService"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
