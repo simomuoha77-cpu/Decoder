@@ -109,6 +109,13 @@ object HostPlausibility {
      * This rejects that specific, narrow class of garbage without rejecting genuine non-English
      * names.
      */
+    // Ordinary Japanese text routinely mixes Han (kanji), Hiragana and Katakana in a single real
+    // name ("日本サーバー"); that is not script-mixing garbage, so these are treated as one group
+    // for this check. Each is still its own entry in Character.UnicodeScript individually.
+    private val cjkGroup = setOf(
+        Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA
+    )
+
     fun isPlausibleName(name: String): Boolean {
         val n = name.trim()
         if (n.isEmpty()) return false
@@ -118,7 +125,9 @@ object HostPlausibility {
         val scripts = letters.map { Character.UnicodeScript.of(it.code) }.toSet()
         // COMMON/INHERITED (digits, punctuation treated as letters by some scripts) never counts
         // as a second script on its own; real mixing is e.g. GREEK + CYRILLIC in the same token.
-        val meaningfulScripts = scripts - setOf(Character.UnicodeScript.COMMON, Character.UnicodeScript.INHERITED)
+        val meaningfulScripts = (scripts - setOf(Character.UnicodeScript.COMMON, Character.UnicodeScript.INHERITED))
+            .map { if (it in cjkGroup) Character.UnicodeScript.HAN else it }
+            .toSet()
         return meaningfulScripts.size <= 1
     }
 }
