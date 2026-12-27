@@ -129,6 +129,11 @@ object ProfileUriEngine {
         // string; reject it here rather than report a host that was never really a server
         // address (see HostPlausibility doc comment).
         if (!HostPlausibility.isPlausibleHost(host)) return null
+        // The host half of a false match can still look fine even when the whole thing is noise
+        // (e.g. it decoded to something letters-and-digits-only); the fragment/name half is
+        // where script-mixed garbage from a coincidental match usually shows up instead.
+        val nameCheck = fields.optString("Name", "")
+        if (nameCheck.isNotBlank() && !HostPlausibility.isPlausibleName(nameCheck)) return null
         val missing = mutableListOf<String>()
         if (port.isBlank()) missing.add("ServerPort")
         if (PlaceholderValues.isPlaceholderHost(host)) missing.add("ServerIPHost (placeholder value: $host)")

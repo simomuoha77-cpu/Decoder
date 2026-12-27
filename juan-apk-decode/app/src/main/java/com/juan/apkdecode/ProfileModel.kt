@@ -96,6 +96,31 @@ object HostPlausibility {
         if (h.contains(':')) return true // bracket-stripped IPv6 literal; already URI-validated
         return h.split('.').all { it.isNotEmpty() && domainLabel.matches(it) }
     }
+
+    /**
+     * The host in a share link can be a syntactically ordinary-looking token (letters/digits
+     * only — which coincidentally also describes a chunk of base64 data) even when the whole
+     * match is decompiled noise. The URI's fragment (used as the profile's display "Name") is
+     * percent-decoded as free-form UTF-8, so when the surrounding bytes were never really a
+     * share link, that decode often produces mixed-script or control-character garbage even
+     * though the host half happened to look fine. A real server name a person saved is, in
+     * every observed case, either plain ASCII or a single consistent script (e.g. all Thai, all
+     * Chinese) — never a short jumble mixing scripts with no vowel/consonant structure at all.
+     * This rejects that specific, narrow class of garbage without rejecting genuine non-English
+     * names.
+     */
+    fun isPlausibleName(name: String): Boolean {
+        val n = name.trim()
+        if (n.isEmpty()) return false
+        if (n.any { it.isISOControl() }) return false
+        val letters = n.filter { it.isLetter() }
+        if (letters.length < 2) return true // too short to judge script-mixing; let it through
+        val scripts = letters.map { Character.UnicodeScript.of(it.code) }.toSet()
+        // COMMON/INHERITED (digits, punctuation treated as letters by some scripts) never counts
+        // as a second script on its own; real mixing is e.g. GREEK + CYRILLIC in the same token.
+        val meaningfulScripts = scripts - setOf(Character.UnicodeScript.COMMON, Character.UnicodeScript.INHERITED)
+        return meaningfulScripts.size <= 1
+    }
 }
 
 data class RecoveredProfile(

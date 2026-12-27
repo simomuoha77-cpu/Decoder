@@ -65,4 +65,22 @@ class ProfileUriEngineTest {
         assertFalse(HostPlausibility.isPlausibleHost(""))
         assertFalse(HostPlausibility.isPlausibleHost("h\u0001st"))
     }
+
+    @Test fun shortSchemeMatchWithPlausibleHostButGarbledFragmentIsStillRejected() {
+        // Reproduces a real scan result: the host half of a coincidental "ss://"/"wg://" match
+        // inside an unrelated DEX string looked like an ordinary token, but the URI fragment
+        // (used as the profile's Name) decoded to two-character, mixed-script garbage —
+        // Greek psi followed by Cyrillic El, which is not any real name. Must not be reported.
+        val raw = "ss://aGVsbG8=@fjweklqweklq:8080#\u03e8\u041b"
+        assertTrue(ProfileUriEngine.parseText(raw, "fixture.txt").isEmpty())
+    }
+
+    @Test fun isPlausibleNameAcceptsOrdinaryAndSingleScriptNames() {
+        assertTrue(HostPlausibility.isPlausibleName("Kenya Safaricom Unlimited"))
+        assertTrue(HostPlausibility.isPlausibleName("US1"))
+        assertTrue(HostPlausibility.isPlausibleName("日本サーバー")) // single script (Japanese), real name
+        assertFalse(HostPlausibility.isPlausibleName("")) // blank is never a plausible name
+        assertFalse(HostPlausibility.isPlausibleName("\u03e8\u041b")) // Greek + Cyrillic mixed, 2 chars
+        assertFalse(HostPlausibility.isPlausibleName("na\u0001me")) // control character
+    }
 }
