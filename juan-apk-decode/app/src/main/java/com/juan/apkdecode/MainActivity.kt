@@ -39,6 +39,7 @@ class MainActivity : Activity() {
     private val requestOpen = 4101
     private val requestSave = 4102
     private val requestVpnPrepare = 4103
+    private val requestOpenForBrowse = 4104
     private var pendingCapturePackage: String? = null
     private var captureDialog: AlertDialog? = null
     private var capturePollHandler: Handler? = null
@@ -76,6 +77,27 @@ class MainActivity : Activity() {
         root.addView(actionButton("OPEN APK FILE", "APK"))
         root.addView(actionButton("SCAN INSTALLED APP", "INSTALLED"))
         root.addView(actionButton("IMPORT UPDATE RESPONSE / CONFIG", "TEXT"))
+
+        root.addView(Button(this).apply {
+            text = "BROWSE ARCHIVE (MT MANAGER STYLE)"
+            setTextColor(Color.BLACK); setBackgroundColor(Color.rgb(90, 180, 230))
+            setOnClickListener {
+                if (scanRunning) { Toast.makeText(this@MainActivity, "A scan is already running", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(intent, requestOpenForBrowse)
+            }
+        }, matchWrap())
+        root.addView(Button(this).apply {
+            text = "BROWSE INSTALLED APP (MT MANAGER STYLE)"
+            setTextColor(Color.BLACK); setBackgroundColor(Color.rgb(90, 180, 230))
+            setOnClickListener {
+                if (scanRunning) { Toast.makeText(this@MainActivity, "A scan is already running", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+                showInstalledApps(forBrowsing = true)
+            }
+        }, matchWrap())
 
         root.addView(Button(this).apply {
             text = "CAPTURE LIVE CONNECTIONS (EXPERIMENTAL)"
@@ -165,6 +187,7 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         when (requestCode) {
             requestOpen -> dispatch(uri)
+            requestOpenForBrowse -> openArchiveBrowserForUri(uri)
             requestSave -> {
                 val json = lastExportJson
                 if (json == null) {
@@ -196,6 +219,24 @@ class MainActivity : Activity() {
         if (name.endsWith(".apk", true)) runApkScan(uri, name) else runConfigScan(uri, name)
     }
 
+    /** Copies the picked file into the cache (same pattern Analyzer uses) and opens it in the
+     *  archive browser. Any file type is accepted - the browser itself discovers whether the
+     *  bytes are actually a valid zip/apk when it tries to open them. */
+    private fun openArchiveBrowserForUri(uri: Uri) {
+        val name = displayName(uri)
+        Thread {
+            try {
+                val temp = java.io.File(cacheDir, "browse-${System.currentTimeMillis()}-${name.replace('/', '_')}")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    temp.outputStream().use { input.copyTo(it) }
+                } ?: throw IllegalStateException("Cannot open the selected file")
+                runOnUiThread { ArchiveBrowserActivity.start(this, temp.absolutePath, name) }
+            } catch (t: Throwable) {
+                runOnUiThread { Toast.makeText(this, "Could not open: ${t.message}", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
     // ---------------------------------------------------------------- APK scan ----
 
     private fun runApkScan(uri: Uri, name: String) {
@@ -207,7 +248,7 @@ class MainActivity : Activity() {
         startApkScan(name) { listener -> Analyzer.analyzeInstalledFile(this, file, name, listener) }
     }
 
-    private fun showInstalledApps() {
+    private fun showInstalledApps(forBrowsing: Boolean = false) {
         try {
             val pm = packageManager
             val apps = pm.getInstalledApplications(0)
@@ -219,11 +260,33 @@ class MainActivity : Activity() {
             }
             val labels = apps.map { "${pm.getApplicationLabel(it)}  (${it.packageName})" }.toTypedArray()
             AlertDialog.Builder(this)
-                .setTitle("Select installed app to scan")
+                .setTitle(if (forBrowsing) "Select installed app to browse" else "Select installed app to scan")
                 .setItems(labels) { _, which ->
                     val selected = apps[which]
                     val label = pm.getApplicationLabel(selected).toString()
-                    runInstalledApkScan(selected.sourceDir, "$label.apk")
+                    if (forBrowsing) {
+                        // sourceDir is base.apk only; splitSourceDirs (if any) hold the other
+                        // installed splits, which is exactly where a native library can live
+                        // when base.apk itself has no lib/ directory. Both are made browsable.
+                        val allDirs = (listOf(selected.sourceDir) + (selected.splitSourceDirs?.toList() ?: emptyList()))
+                            .filter { it.isNotBlank() }
+                        if (allDirs.size == 1) {
+                            ArchiveBrowserActivity.start(this, allDirs[0], "$label.apk")
+                        } else {
+                            val splitLabels = allDirs.mapIndexed { i, path ->
+                                if (i == 0) "base.apk" else java.io.File(path).name
+                            }.toTypedArray()
+                            AlertDialog.Builder(this)
+                                .setTitle("$label has ${allDirs.size} installed packages — pick one")
+                                .setItems(splitLabels) { _, splitWhich ->
+                                    ArchiveBrowserActivity.start(this, allDirs[splitWhich], splitLabels[splitWhich])
+                                }
+                                .setNegativeButton("CANCEL", null)
+                                .show()
+                        }
+                    } else {
+                        runInstalledApkScan(selected.sourceDir, "$label.apk")
+                    }
                 }
                 .setNegativeButton("CANCEL", null)
                 .show()

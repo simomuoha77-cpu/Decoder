@@ -14,6 +14,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".ArchiveBrowserActivity" android:exported="false" />
         <!-- No foregroundServiceType: this service never calls startForeground(). Android
              shows its own persistent "VPN connected" notification automatically for any
              active VpnService, which is the visible indicator while capture is running. -->
