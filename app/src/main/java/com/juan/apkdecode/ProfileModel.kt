@@ -115,11 +115,16 @@ object HostPlausibility {
      * This rejects that specific, narrow class of garbage without rejecting genuine non-English
      * names.
      */
-    // Ordinary Japanese text routinely mixes Han (kanji), Hiragana and Katakana in a single real
-    // name ("日本サーバー"); that is not script-mixing garbage, so these are treated as one group
-    // for this check. Each is still its own entry in Character.UnicodeScript individually.
-    private val cjkGroup = setOf(
-        Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA
+    // Use UnicodeBlock rather than UnicodeScript: UnicodeScript was added in API 24,
+    // while this application supports API 23. Group the Japanese/CJK blocks so normal
+    // names containing kanji, hiragana and katakana remain valid.
+    private val cjkBlocks = setOf(
+        Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS,
+        Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A,
+        Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS,
+        Character.UnicodeBlock.HIRAGANA,
+        Character.UnicodeBlock.KATAKANA,
+        Character.UnicodeBlock.KATAKANA_PHONETIC_EXTENSIONS
     )
 
     fun isPlausibleName(name: String): Boolean {
@@ -128,13 +133,11 @@ object HostPlausibility {
         if (n.any { it.isISOControl() }) return false
         val letters = n.filter { it.isLetter() }
         if (letters.length < 2) return true // too short to judge script-mixing; let it through
-        val scripts = letters.map { Character.UnicodeScript.of(it.code) }.toSet()
-        // COMMON/INHERITED (digits, punctuation treated as letters by some scripts) never counts
-        // as a second script on its own; real mixing is e.g. GREEK + CYRILLIC in the same token.
-        val meaningfulScripts = (scripts - setOf(Character.UnicodeScript.COMMON, Character.UnicodeScript.INHERITED))
-            .map { if (it in cjkGroup) Character.UnicodeScript.HAN else it }
-            .toSet()
-        return meaningfulScripts.size <= 1
+        val blocks = letters.map { Character.UnicodeBlock.of(it) }.toSet()
+        // Letters in the same Unicode block are considered one writing system. CJK blocks
+        // are normalized together because Japanese commonly mixes these blocks in one name.
+        val meaningfulBlocks = blocks.map { if (it in cjkBlocks) Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS else it }.toSet()
+        return meaningfulBlocks.size <= 1
     }
 }
 
