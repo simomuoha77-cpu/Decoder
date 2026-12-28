@@ -578,7 +578,7 @@ class MainActivity : Activity() {
         }
         val search = EditText(this).apply {
             hint = "Search network name, host or protocol"
-            singleLine = true
+            isSingleLine = true
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setBackgroundColor(Color.WHITE)
         }
