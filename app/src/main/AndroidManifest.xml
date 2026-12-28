@@ -1,0 +1,29 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <application
+        android:allowBackup="false"
+        android:label="JUAN APK DECODE"
+        android:theme="@style/AppTheme"
+        android:supportsRtl="true"
+        android:largeHeap="true">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ArchiveBrowserActivity" android:exported="false" />
+        <!-- No foregroundServiceType: this service never calls startForeground(). Android
+             shows its own persistent "VPN connected" notification automatically for any
+             active VpnService, which is the visible indicator while capture is running. -->
+        <service android:name=".CaptureVpnService"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
