@@ -33,6 +33,7 @@ object JsonExporter {
 
         val tweaks = JSONArray()
         result.tweaks.forEach { tweak ->
+            // Keep the legacy Tweaks array as raw profile-like objects for importer compatibility.
             tweaks.put(if (includeSensitiveValues) tweak.fields else ProfileClassifier.redacted(tweak.fields))
         }
         out.put("Tweaks", tweaks)
@@ -50,7 +51,7 @@ object JsonExporter {
         val remoteArray = JSONArray()
         result.remoteConfigRefs.forEach { ref ->
             val entry = JSONObject()
-            entry.put("reference", ref.value)
+            entry.put("reference", if (includeSensitiveValues) ref.value else redactReference(ref.value))
             entry.put("kind", ref.kind)
             remoteArray.put(entry)
         }
@@ -71,7 +72,10 @@ object JsonExporter {
         meta.put("confirmedProfileCount", result.confirmed.size)
         meta.put("partialProfileCount", result.partial.size)
         meta.put("recoveredTweakCount", result.tweaks.size)
-        meta.put("recoveredTweaks", JSONArray().apply { result.tweaks.forEach { t -> put(JSONObject().put("fields", if (includeSensitiveValues) t.fields else ProfileClassifier.redacted(t.fields)).put("sourceEntry", t.sourceHint)) } })
+        meta.put("recoveredTweaks", JSONArray().apply { result.tweaks.forEach { t -> put(JSONObject()
+            .put("fields", if (includeSensitiveValues) t.fields else ProfileClassifier.redacted(t.fields))
+            .put("status", t.status.name).put("protocolAssociation", t.protocolAssociation ?: JSONObject.NULL)
+            .put("sourceEntry", t.sourceHint)) } })
         val nativeArray = JSONArray()
         result.nativeLibraries.forEach { lib ->
             val item = JSONObject()
@@ -105,6 +109,17 @@ object JsonExporter {
             val methods = JSONArray()
             dex.methods.forEach { m -> methods.put(JSONObject().put("owner", m.owner).put("name", m.name).put("prototype", m.prototype).put("accessFlags", m.accessFlags).put("codeOffset", m.codeOffset).put("native", m.isNative)) }
             item.put("methods", methods)
+            val code = JSONArray()
+            dex.codeEvidence.forEach { finding ->
+                code.put(JSONObject()
+                    .put("owner", finding.owner)
+                    .put("method", finding.methodName)
+                    .put("stringReferences", JSONArray(finding.stringReferences))
+                    .put("methodCalls", JSONArray(finding.methodCalls))
+                    .put("fieldReferences", JSONArray(finding.fieldReferences))
+                    .put("features", JSONArray(finding.featureLabels)))
+            }
+            item.put("codeEvidence", code)
             dexArray.put(item)
         }
         meta.put("dexStructuralAnalysis", dexArray)
@@ -115,7 +130,56 @@ object JsonExporter {
                 .put("exportedSymbol", match.exportedSymbol))
         }
         meta.put("jniExportCorrelations", jniMatches)
+
+        // Asset evidence and network indicators are exported separately from recovered profiles.
+        // This prevents opaque/template assets or ordinary SDK endpoints from being mistaken for
+        // usable VPN configurations.
+        val evidenceArray = JSONArray()
+        result.configurationEvidence.forEach { finding ->
+            evidenceArray.put(JSONObject()
+                .put("sourceEntry", finding.entryName)
+                .put("kind", finding.kind)
+                .put("byteCount", finding.byteCount)
+                .put("detail", finding.detail))
+        }
+        meta.put("configurationAssetEvidence", evidenceArray)
+        val decodeStageArray = JSONArray()
+        result.decodeStages.forEach { stage ->
+            decodeStageArray.put(JSONObject()
+                .put("sourceEntry", stage.sourceEntry)
+                .put("transformation", stage.method)
+                .put("depth", stage.depth)
+                .put("outputCharacters", stage.outputCharacters)
+                .put("outputKind", stage.outputKind))
+        }
+        meta.put("automaticDecodeStages", decodeStageArray)
+
+        val networkArray = JSONArray()
+        (NetworkClassifier.classifyHosts(result.candidateHosts) + NetworkClassifier.classifyIps(result.candidateIps))
+            .forEach { indicator ->
+                networkArray.put(JSONObject()
+                    .put("value", indicator.value)
+                    .put("classification", indicator.kind.name)
+                    .put("reason", indicator.reason))
+            }
+        meta.put("staticNetworkIndicators", networkArray)
+        meta.put("candidatePorts", JSONArray(result.candidatePorts))
+        meta.put("protocolIndicators", JSONArray(result.protocolLabels))
+
         meta.put("partialProfiles", partialArray)
+        val recoveredProfileEvidence = JSONArray()
+        (result.confirmed + result.partial).forEach { profile ->
+            val method = profile.sourceHint.substringAfter(" [", "static source parsing").substringBeforeLast("]")
+            recoveredProfileEvidence.put(JSONObject()
+                .put("status", profile.status.name)
+                .put("confidence", if (profile.status == ProfileStatus.CONFIRMED) "schema-complete" else "incomplete")
+                .put("fields", if (includeSensitiveValues) profile.fields else ProfileClassifier.redacted(profile.fields))
+                .put("sourceEntry", profile.sourceHint)
+                .put("extractionMethod", method)
+                .put("missingFields", JSONArray(profile.missingFields))
+                .put("warnings", JSONArray().apply { profile.reason?.let { put(it) } }))
+        }
+        meta.put("recoveredProfileEvidence", recoveredProfileEvidence)
         meta.put("remoteConfigurationReferences", remoteArray)
         meta.put("sensitiveValuesIncluded", includeSensitiveValues)
         meta.put(
@@ -124,6 +188,7 @@ object JsonExporter {
                 result.confirmed.isNotEmpty() -> "CONFIRMED_PROFILES_RECOVERED"
                 result.partial.isNotEmpty() -> "PARTIAL_PROFILES_ONLY"
                 result.remoteConfigRefs.isNotEmpty() -> "REMOTE_ONLY_NOT_STATICALLY_RECOVERABLE"
+                result.configurationEvidence.isNotEmpty() -> "CONFIGURATION_ASSETS_FOUND_BUT_PROFILE_NOT_RECOVERED"
                 else -> "NO_PROFILES_RECOVERED"
             }
         )
@@ -131,5 +196,11 @@ object JsonExporter {
         out.put("_JuanApkDecodeMeta", meta)
 
         return out
+    }
+
+    /** Redacts secret-like URL query values from remote-config references in default exports. */
+    private fun redactReference(value: String): String {
+        val secretQuery = Regex("(?i)([?&](?:api[_-]?key|access[_-]?token|token|key|secret|password|passwd|auth|signature|sig)=)[^&#]*")
+        return secretQuery.replace(value) { match -> "${match.groupValues[1]}[VALUE HIDDEN]" }
     }
 }

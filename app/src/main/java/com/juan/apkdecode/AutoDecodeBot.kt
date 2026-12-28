@@ -9,6 +9,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import java.util.zip.GZIPInputStream
 import java.util.zip.InflaterInputStream
+import java.util.zip.ZipInputStream
 
 /**
  * Offline, bounded decode assistant. It only transforms data already present in the APK or
@@ -81,6 +82,9 @@ object AutoDecodeBot {
         val raw = compressedBytes ?: text.toByteArray(Charsets.ISO_8859_1)
         decompress(raw, true)?.let { printableText(it)?.let { s -> out.add(Candidate(s, "GZIP decompress", 0)) } }
         decompress(raw, false)?.let { printableText(it)?.let { s -> out.add(Candidate(s, "ZLIB decompress", 0)) } }
+        extractZipEntries(raw).forEach { (name, content) ->
+            printableText(content)?.let { decoded -> out.add(Candidate(decoded, "ZIP entry: $name", 0)) }
+        }
         return out
     }
 
@@ -138,6 +142,41 @@ object AutoDecodeBot {
             out.toByteArray()
         }
     }.getOrNull()
+
+
+    /** Extracts text-like members from an explicitly detected ZIP payload with strict limits. */
+    private fun extractZipEntries(bytes: ByteArray): List<Pair<String, ByteArray>> {
+        if (bytes.size < 4 || bytes[0] != 'P'.code.toByte() || bytes[1] != 'K'.code.toByte()) return emptyList()
+        val results = mutableListOf<Pair<String, ByteArray>>()
+        var totalOutput = 0
+        return runCatching {
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                var entry = zip.nextEntry
+                var count = 0
+                while (entry != null && count++ < 20 && results.size < 20) {
+                    if (!entry.isDirectory) {
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        var entryBytes = 0
+                        while (true) {
+                            val read = zip.read(buffer)
+                            if (read < 0) break
+                            entryBytes += read
+                            totalOutput += read
+                            if (entryBytes > 512 * 1024 || totalOutput > MAX_OUTPUT_BYTES) {
+                                // Do not closeEntry(): that can drain an oversized compressed member.
+                                return@use results
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        if (out.size() > 0) results.add(entry.name.take(180) to out.toByteArray())
+                    }
+                    entry = zip.nextEntry
+                }
+            }
+            results
+        }.getOrDefault(emptyList())
+    }
 
     private fun printableText(bytes: ByteArray): String? {
         if (bytes.isEmpty() || bytes.size > MAX_OUTPUT_BYTES) return null

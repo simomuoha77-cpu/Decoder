@@ -11,7 +11,8 @@ import org.json.JSONObject
 object ProfileSchema {
     // Fields that appear on an individual server/profile object.
     val SERVER_FIELDS = listOf(
-        "Name", "Flag", "ServerIPHost", "ServerType", "ServerProtocol", "ServerPort", "URI", "TunnelType",
+        "Name", "Flag", "ServerIPHost", "ServerHost", "ServerType", "ServerProtocol", "ServerPort", "URI", "TunnelType",
+        "V2rayAddress", "V2rayHost",
         "OpenVPNTCPPort", "OpenVPNUdpPort", "SSH_Port", "SSLPort", "isdefUser",
         "OVPNUser", "OVPNPass", "UDP_obfs", "UDP_user", "Default_cert",
         "CustomCertificate", "SlowDNSHost", "SlowDNSKey",
@@ -37,7 +38,8 @@ object ProfileSchema {
     )
 
     val SENSITIVE_KEY_HINTS = listOf(
-        "pass", "password", "token", "secret", "uuid", "key", "cert", "auth", "user", "h2pass"
+        "pass", "password", "token", "secret", "uuid", "key", "cert", "auth", "user", "h2pass",
+        "payload", "httpheaders", "requestdata", "customproxy"
     )
 
     fun isSensitiveKey(key: String) = SENSITIVE_KEY_HINTS.any { key.contains(it, ignoreCase = true) }
@@ -65,9 +67,13 @@ object PlaceholderValues {
     fun isPlaceholderHost(host: String): Boolean {
         val h = host.trim().trim('"', '\'').lowercase()
         if (h.isBlank()) return true
-        if (h in placeholderHosts) return true
+        val unbracketed = h.removePrefix("[").substringBefore("]")
+        val hostOnly = if (unbracketed.count { it == ':' } == 1 && unbracketed.substringAfter(':').toIntOrNull() != null)
+            unbracketed.substringBefore(':') else unbracketed
+        if (hostOnly in placeholderHosts) return true
+        if (listOf(".example", ".example.com", ".example.org", ".example.net", ".invalid", ".test", ".localhost", ".local").any { hostOnly.endsWith(it) }) return true
         if (wrapped.matches(h)) return true
-        if (h.startsWith("$") || h.startsWith("%")) return true
+        if (hostOnly.startsWith("$") || hostOnly.startsWith("%")) return true
         return false
     }
 }
@@ -158,20 +164,63 @@ object ProfileClassifier {
         val copy = JSONObject()
         for (k in keys) copy.put(k, obj.opt(k))
 
-        val hostKey = ProfileSchema.SERVER_FIELDS.firstOrNull {
-            it.lowercase() in ProfileSchema.STRONG_HOST_FIELDS_LOWER && copy.has(it)
-        }
+        val hostKey = keys.firstOrNull {
+            it.lowercase() in ProfileSchema.STRONG_HOST_FIELDS_LOWER && copy.optString(it).isNotBlank() &&
+                !PlaceholderValues.isPlaceholderHost(copy.optString(it)) && HostPlausibility.isPlausibleHost(copy.optString(it))
+        } ?: keys.firstOrNull { it.lowercase() in ProfileSchema.STRONG_HOST_FIELDS_LOWER && copy.optString(it).isNotBlank() }
+            ?: keys.firstOrNull { it.lowercase() in ProfileSchema.STRONG_HOST_FIELDS_LOWER }
         val hostValue = hostKey?.let { copy.optString(it, "") } ?: ""
-        val nameValue = (keys.firstOrNull { it.equals("Name", true) })?.let { copy.optString(it, "") } ?: ""
+        val nameKey = keys.firstOrNull { it.equals("Name", true) }
+        val nameValue = nameKey?.let { copy.optString(it, "") } ?: ""
 
         val missing = mutableListOf<String>()
         if (hostValue.isBlank()) missing.add(hostKey ?: "ServerIPHost")
-        else if (PlaceholderValues.isPlaceholderHost(hostValue)) missing.add("${hostKey ?: "ServerIPHost"} (placeholder value: $hostValue)")
-        if (nameValue.isBlank()) missing.add("Name")
-        val hasProtocolOrPort = keysLower.any {
-            it in setOf("serverprotocol", "serverport", "openvpntcpport", "openvpnudpport", "ssh_port", "sslport", "v2rayprotocol", "v2rayproto")
+        else if (PlaceholderValues.isPlaceholderHost(hostValue) || !HostPlausibility.isPlausibleHost(hostValue)) {
+            missing.add("${hostKey ?: "ServerIPHost"} (placeholder/invalid value: $hostValue)")
         }
-        if (!hasProtocolOrPort) missing.add("protocol/port field")
+        if (nameValue.isBlank() || nameValue.equals("null", true)) missing.add("Name")
+
+        val protocolKeys = setOf("serverprotocol", "v2rayprotocol", "v2rayproto", "tunneltype")
+        val portKeys = setOf("serverport", "openvpntcpport", "openvpnudpport", "ssh_port", "sslport")
+        val hasProtocol = keys.any { key ->
+            key.lowercase() in protocolKeys && copy.optString(key).isNotBlank() &&
+                copy.optString(key).lowercase() !in setOf("null", "unknown", "none", "-", "placeholder")
+        }
+        val hasValidPort = keys.any { key ->
+            if (key.lowercase() !in portKeys) false else {
+                val port = copy.optString(key).trim().toIntOrNull()
+                port != null && port in 1..65535
+            }
+        }
+        if (!hasProtocol && !hasValidPort) missing.add("non-empty protocol or valid port (1–65535)")
+
+        // A schema-complete record must also carry the protocol's essential identity/auth fields.
+        // Multi-protocol exports may contain more than one protocol field, so inspect all of them.
+        val protocolText = keys.filter { it.lowercase() in protocolKeys }
+            .joinToString(" ") { copy.optString(it).uppercase() }
+        fun hasAnyValue(names: Set<String>): Boolean = keys.any { key ->
+            key.lowercase() in names && copy.optString(key).isNotBlank() && !copy.optString(key).equals("null", true)
+        }
+        val hasValidUuid = keys.any { key ->
+            key.lowercase() in setOf("v2rayuuid", "uuid", "id") &&
+                Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+                    .matches(copy.optString(key).trim())
+        }
+        val passwordKeys = setOf("password", "pass", "trojanpassword", "trojanpass", "sspassword", "shadowsockspassword", "ssh_password", "ovpnpass")
+        val publicKeyKeys = setOf("publickey", "serverpublickey", "peerpublickey")
+        val sshUserKeys = setOf("ssh_user", "ssh_username", "username", "user")
+        val sshAuthKeys = setOf("ssh_password", "sshpass", "ssh_key", "privatekey", "password", "pass")
+        if ((protocolText.contains("VLESS") || protocolText.contains("VMESS")) && !hasValidUuid) {
+            missing.add("VLESS/VMess UUID")
+        }
+        if (protocolText.contains("TROJAN") && !hasAnyValue(passwordKeys)) missing.add("Trojan password")
+        if ((protocolText.contains("SHADOWSOCKS") || Regex("(^|[^A-Z])SS([^A-Z]|$)").containsMatchIn(protocolText)) && !hasAnyValue(passwordKeys)) {
+            missing.add("Shadowsocks password")
+        }
+        if (protocolText.contains("WIREGUARD") && !hasAnyValue(publicKeyKeys)) missing.add("WireGuard peer public key")
+        if (protocolText.contains("SSH") && (!hasAnyValue(sshUserKeys) || !hasAnyValue(sshAuthKeys))) {
+            missing.add("SSH username and password/private key")
+        }
 
         val status = if (missing.isEmpty()) ProfileStatus.CONFIRMED else ProfileStatus.PARTIAL
         val reason = if (status == ProfileStatus.PARTIAL)
@@ -210,7 +259,7 @@ object ProfileClassifier {
 
     private fun identity(obj: JSONObject): String {
         val name = obj.optString("Name", "")
-        val host = obj.optString("ServerIPHost", obj.optString("SlowDNSHost", obj.optString("V2rayAddress", "")))
+        val host = obj.optString("ServerIPHost", obj.optString("SlowDNSHost", obj.optString("V2rayAddress", obj.optString("V2rayHost", obj.optString("ServerHost", "")))))
         val uuid = obj.optString("V2rayUUID", "")
         return "$name|$host|$uuid"
     }
@@ -262,11 +311,23 @@ data class RemoteConfigReference(val value: String, val kind: String)
 data class DbFinding(val table: String, val rowCount: Int, val matchedColumns: List<String>)
 
 
-/** A tweak is kept separate from a server: it may contain a payload/SNI/proxy template but no endpoint. */
-data class RecoveredTweak(val fields: JSONObject, val sourceHint: String)
+/** A tweak is separate from a server. COMPLETE describes recovered values, not a working connection. */
+enum class TweakRecoveryStatus { COMPLETE, PARTIAL, TEMPLATE }
+data class RecoveredTweak(
+    val fields: JSONObject,
+    val sourceHint: String,
+    val status: TweakRecoveryStatus,
+    val protocolAssociation: String?
+)
 
 object TweakClassifier {
-    private val tweakKeys = setOf("payload", "payloadtext", "custompayload", "sni", "snihost", "bughost", "bug_host", "customproxy", "proxyhost", "hostheader", "request", "requestdata", "tweak", "tweakname", "tweakcontent", "httpmethod", "frontinghost")
+    private val tweakKeys = setOf(
+        "payload", "payloadtext", "custompayload", "sni", "snihost", "bughost", "bug_host",
+        "customproxy", "proxyhost", "hostheader", "request", "requestdata", "tweak", "tweakname",
+        "tweakcontent", "httpmethod", "frontinghost", "wspath", "websocketpath", "tlssettings",
+        "tlsversion", "allowinsecure", "httpheaders", "dnsserver", "dns", "ssh_host", "ssh_port",
+        "proxytype", "proxyport", "tls", "websocket", "ws_path"
+    )
     private const val MAX_TWEAKS = 2000
 
     fun walk(value: Any?, sourceHint: String, out: MutableMap<String, RecoveredTweak>) {
@@ -278,11 +339,18 @@ object TweakClassifier {
                 val name = listOf("Name", "name", "Title", "title", "label", "tweakName", "tweak_name").firstNotNullOfOrNull { k ->
                     value.optString(k).takeIf { it.isNotBlank() && it != "null" }
                 }
-                if (hasTweakData && name != null) {
+                if (hasTweakData) {
                     val copy = JSONObject()
                     keys.forEach { k -> copy.put(k, value.opt(k)) }
-                    val id = "$name|${sourceHint}|${copy.toString().hashCode()}"
-                    out.putIfAbsent(id, RecoveredTweak(copy, sourceHint))
+                    val tweakValues = keys.filter { it.lowercase() in tweakKeys }.map { value.opt(it) }
+                    val templatePattern = Regex("%(?:[0-9]+\\$)?[sdif]|\\$\\{[^}]+}|\\{\\{[^}]+}}|\\[(?:host|sni|bughost|crlf|split)\\]", RegexOption.IGNORE_CASE)
+                    val hasTemplate = tweakValues.any { item -> item is String && templatePattern.containsMatchIn(item) }
+                    val hasEmpty = tweakValues.any { item -> item == null || item.toString().isBlank() || item.toString().equals("null", true) }
+                    val status = when { hasTemplate -> TweakRecoveryStatus.TEMPLATE; hasEmpty -> TweakRecoveryStatus.PARTIAL; else -> TweakRecoveryStatus.COMPLETE }
+                    val protocolAssociation = keys.firstOrNull { it.lowercase() in setOf("serverprotocol", "protocol", "tunneltype", "v2rayprotocol", "v2rayproto") }
+                        ?.let { value.optString(it).takeIf { protocol -> protocol.isNotBlank() && !protocol.equals("null", true) } }
+                    val id = "${name ?: "unnamed"}|${sourceHint}|${copy.toString().hashCode()}"
+                    out.putIfAbsent(id, RecoveredTweak(copy, sourceHint, status, protocolAssociation))
                 }
                 keys.forEach { walk(value.opt(it), sourceHint, out) }
             }

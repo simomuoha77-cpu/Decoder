@@ -37,13 +37,12 @@ object ReportFormatter {
         sb.append("\n")
 
         if (r.oversizeEntryDetails.isNotEmpty()) {
-            sb.append("ENTRIES SKIPPED AS OVERSIZED (not scanned at all — worth checking by hand)\n")
+            sb.append("ENTRIES SKIPPED / NOT FULLY SCANNED (inspect these details)\n")
             sb.append("----------------------------------------------------------------------\n")
             r.oversizeEntryDetails.forEach { sb.append(" • $it\n") }
             if (r.entriesSkippedOversize > r.oversizeEntryDetails.size)
                 sb.append(" • … ${r.entriesSkippedOversize - r.oversizeEntryDetails.size} more\n")
-            sb.append("A large single file here — especially under assets/ or lib/ — is the most likely place a\n")
-            sb.append("packer/protector would hide an encrypted payload this tool cannot see at all.\n\n")
+            sb.append("Large files may contain relevant configuration or binary data; they were not fully scanned because of the safety cap.\n\n")
         }
 
         if (r.nativeTunnelEngines.isNotEmpty()) {
@@ -53,31 +52,25 @@ object ReportFormatter {
             sb.append("this is ordinary multi-protocol VPN client architecture, not a packer or deliberate\n")
             sb.append("obfuscation (a packer uses a generic, unrelated loader name instead of a transparent one\n")
             sb.append("like these). The protocol logic lives in these binaries, not in Java/Kotlin, so the\n")
-            sb.append("per-server values they're given at connect-time (host, port, credentials) are supplied by\n")
-            sb.append("the app from data this static scan cannot see — most likely fetched from a backend at\n")
-            sb.append("runtime rather than shipped inside the APK.\n")
+            sb.append("per-server values they need (host, port, credentials) may be supplied at connect-time\n")
+            sb.append("from runtime or remote data that this static scan cannot inspect.\n")
             r.nativeTunnelEngines.forEach { sb.append(" • $it\n") }
             sb.append("\n")
-        } else if (r.confirmed.isEmpty() && r.partial.isEmpty() && r.dexCount >= 20) {
-            sb.append("POSSIBLE APP PROTECTION / PACKING DETECTED (heuristic, not certain)\n")
-            sb.append("---------------------------------------------------------------------\n")
-            sb.append("This APK has an unusually high DEX file count (${r.dexCount}) for the amount of app-specific\n")
-            sb.append("content recovered, and no server-profile fields were found in cleartext anywhere, even\n")
-            sb.append("though protocol keywords are present (see below). That combination — generic Android/\n")
-            sb.append("AndroidX/Firebase framework strings everywhere, but nothing app-specific like class or field\n")
-            sb.append("names for the server list — is the common signature of a commercial app-protection/packer\n")
-            sb.append("product (e.g. one that ships a thin loader dex and keeps the real code and data encrypted,\n")
-            sb.append("decrypting it only in memory at runtime). If that is what happened here, no static analysis\n")
-            sb.append("tool — this one included — can recover the server list without first unpacking the app,\n")
-            sb.append("which is a different, much more involved task than this one.\n\n")
         }
 
         if (r.dexAnalyses.isNotEmpty()) {
             sb.append("DEX CLASS / METHOD STRUCTURE (${r.dexAnalyses.size} file(s))\n----------------------------------------------\n")
-            sb.append("Structural table parsing; method bodies are not fully decompiled or disassembled.\n")
+            sb.append("Structural tables plus bounded method-body reference scanning; this is not a full decompiler or data-flow engine.\n")
             r.dexAnalyses.forEach { dex ->
                 sb.append(" • ${dex.entryName}: DEX ${dex.dexVersion}, ${dex.classCount} classes, ${dex.methodCount} methods, ${dex.nativeMethodCount} native methods, ${dex.stringCount} strings\n")
                 if (dex.protocolEvidence.isNotEmpty()) sb.append("   Protocol/API evidence: ${dex.protocolEvidence.joinToString(", ")}\n")
+                sb.append("   Method-body evidence records: ${dex.codeEvidence.size}\n")
+                dex.codeEvidence.take(30).forEach { code ->
+                    sb.append("   CODE ${code.owner}->${code.methodName}: ${code.featureLabels.joinToString(", ")}\n")
+                    if (code.stringReferences.isNotEmpty()) sb.append("      Strings: ${code.stringReferences.joinToString(" | ")}\n")
+                    if (code.methodCalls.isNotEmpty()) sb.append("      Calls: ${code.methodCalls.take(20).joinToString(" | ")}\n")
+                    if (code.fieldReferences.isNotEmpty()) sb.append("      Fields: ${code.fieldReferences.take(20).joinToString(" | ")}\n")
+                }
                 dex.classes.take(80).forEach { c -> sb.append("   CLASS ${c.descriptor} (${c.methodCount} methods)\n") }
                 dex.methods.filter { it.isNative }.take(100).forEach { m ->
                     sb.append("   NATIVE DECLARATION ${m.owner}->${m.name}${m.prototype}\n")
@@ -119,9 +112,9 @@ object ReportFormatter {
             r.confirmed.asSequence().take(MAX_RENDERED_PROFILES).forEachIndexed { i, p ->
                 val f = p.fields
                 sb.append("${i + 1}. ${f.optString("Name", "(unnamed)")}\n")
-                sb.append("   Protocol: ${f.optString("ServerProtocol", "-")}\n")
-                sb.append("   Host: ${f.optString("ServerIPHost", f.optString("SlowDNSHost", "-"))}\n")
-                val ports = listOf("OpenVPNTCPPort", "OpenVPNUdpPort", "SSH_Port", "SSLPort")
+                sb.append("   Protocol: ${f.optString("ServerProtocol", f.optString("V2rayProtocol", f.optString("V2rayProto", f.optString("TunnelType", "-"))))}\n")
+                sb.append("   Host: ${f.optString("ServerIPHost", f.optString("SlowDNSHost", f.optString("V2rayAddress", f.optString("V2rayHost", f.optString("ServerHost", "-")))))}\n")
+                val ports = listOf("ServerPort", "OpenVPNTCPPort", "OpenVPNUdpPort", "SSH_Port", "SSLPort")
                     .mapNotNull { k -> f.opt(k)?.let { "$k=$it" } }
                 sb.append("   Ports: ${if (ports.isEmpty()) "-" else ports.joinToString(", ")}\n")
                 val otherFields = f.keys().asSequence()
@@ -152,7 +145,9 @@ object ReportFormatter {
         sb.append("RECOVERED TWEAKS (${r.tweaks.size})\n-----------------------------\n")
         if (r.tweaks.isEmpty()) sb.append("None recovered from readable APK data.\n") else r.tweaks.take(MAX_RENDERED_PROFILES).forEachIndexed { i, t ->
             val name = listOf("Name", "name", "Title", "title", "label").firstNotNullOfOrNull { k -> t.fields.optString(k).takeIf { it.isNotBlank() && it != "null" } } ?: "(unnamed tweak)"
-            sb.append("${i + 1}. $name\n   Fields: ${t.fields.keys().asSequence().toList().joinToString(", ")}\n   Source: ${t.sourceHint}\n")
+            sb.append("${i + 1}. $name — ${t.status.name}")
+            t.protocolAssociation?.let { sb.append(" — Protocol: $it") }
+            sb.append("\n   Fields: ${t.fields.keys().asSequence().toList().joinToString(", ")}\n   Source: ${t.sourceHint}\n")
         }
         sb.append("\n")
 
@@ -188,6 +183,15 @@ object ReportFormatter {
             sb.append("\n")
         }
 
+        if (r.decodeStages.isNotEmpty()) {
+            sb.append("AUTOMATIC DECODE STAGES (${r.decodeStages.size})\n----------------------------------\n")
+            r.decodeStages.take(300).forEach { stage ->
+                sb.append(" • ${stage.sourceEntry} — depth ${stage.depth}: ${stage.method} → ${stage.outputKind} (${stage.outputCharacters} chars)\n")
+            }
+            if (r.decodeStages.size > 300) sb.append(" • … ${r.decodeStages.size - 300} additional stages are included in the JSON metadata\n")
+            sb.append("Decoded text was passed to profile/tweak classifiers; raw decoded text is not duplicated in this stage log.\n\n")
+        }
+
         sb.append("CANDIDATE NETWORK INDICATORS (unconfirmed)\n-------------------------------------------\n")
         sb.append("Hostnames (${r.candidateHosts.size}): ${if (r.candidateHosts.isEmpty()) "none" else r.candidateHosts.take(40).joinToString(", ")}\n")
         sb.append("IPv4 addresses (${r.candidateIps.size}): ${if (r.candidateIps.isEmpty()) "none" else r.candidateIps.take(40).joinToString(", ")}\n")
@@ -208,7 +212,7 @@ object ReportFormatter {
         }
 
         sb.append("ANALYSIS LIMITS: Static analysis only; the APK was never installed or executed. ")
-        sb.append("DEX analysis reads structural class/method tables and the compiled string pool; it does not yet decompile method instruction bodies or perform data-flow analysis, so values assembled only at runtime may not appear here. ")
+        sb.append("DEX analysis reads structural tables and selected method-body string/method references; it does not perform full instruction decompilation, control-flow reconstruction or data-flow analysis, so values assembled only at runtime may not appear here. ")
         sb.append("Native (.so) files are inspected for ELF headers and exported symbol names; stripped symbols, dynamically registered JNI methods, and runtime-only behavior may remain invisible. ")
         sb.append("Strongly encrypted or purely server-side configuration cannot be recovered from the APK alone.\n")
         sb.append("Use EXPORT SERVER PROFILES to save the recovered JSON. Credential-like fields are redacted in the export unless \"include real values\" is checked.\n")

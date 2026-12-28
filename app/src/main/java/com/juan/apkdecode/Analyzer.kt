@@ -14,6 +14,14 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /** Live progress reported back to the UI while a scan runs. */
+data class DecodeStageFinding(
+    val sourceEntry: String,
+    val method: String,
+    val depth: Int,
+    val outputCharacters: Int,
+    val outputKind: String
+)
+
 data class ScanProgress(
     val engine: String,
     val currentFile: String,
@@ -60,16 +68,17 @@ class AnalysisResult(
     val dexAnalyses: List<DexFileAnalysis>,
     val jniCorrelations: List<JniCorrelation>,
     val unsupportedNotes: List<String>,
-    val configurationEvidence: List<ConfigArtifactInspector.Finding>
+    val configurationEvidence: List<ConfigArtifactInspector.Finding>,
+    val decodeStages: List<DecodeStageFinding>
 )
 
 /**
  * Basenames of well-known, legitimate open-source VPN/proxy protocol engines that modern VPN
  * clients commonly ship as native libraries (often Go binaries compiled via gomobile/gobind).
  * Finding one of these is a strong, positive explanation for why no server profile was found in
- * DEX/resource text: the protocol implementation lives here, not in Java/Kotlin, and whatever
- * per-server values it needs are almost certainly supplied to it at connect-time (a config file
- * written to disk, command-line arguments) by the app, not embedded in the binary itself. This is
+ * DEX/resource text: the protocol implementation lives here, not in Java/Kotlin, and per-server
+ * values may be supplied to it at connect-time (a config file written to disk or command-line
+ * arguments) by the app. This is
  * ordinary architecture, not a sign of deliberate app protection/packing — unlike a packer, which
  * would use a generic, unrelated loader name instead of a transparent one like these.
  */
@@ -103,6 +112,7 @@ private class Aggregates {
     private val portsSet = LinkedHashSet<Int>()
     private val protocolsSet = LinkedHashSet<String>()
     val configurationEvidence = LinkedHashMap<String, ConfigArtifactInspector.Finding>()
+    val decodeStages = LinkedHashMap<String, DecodeStageFinding>()
 
     companion object {
         private const val MAX_INDICATORS = 150
@@ -118,6 +128,18 @@ private class Aggregates {
         // through the same classifiers. This keeps every recovered value tied to its source file.
         ingestTextCore(entryName, text)
         AutoDecodeBot.expand(text).forEach { candidate ->
+            if (decodeStages.size < 1000) {
+                val lower = candidate.text.lowercase()
+                val kind = when {
+                    lower.contains("serveriphost") || lower.contains("v2rayaddress") -> "VPN profile/schema text"
+                    lower.contains("vless://") || lower.contains("vmess://") || lower.contains("trojan://") || lower.contains("ss://") -> "VPN share URI"
+                    lower.trimStart().startsWith("{") || lower.trimStart().startsWith("[") -> "JSON-like text"
+                    lower.contains("remote ") && lower.contains("proto ") -> "OpenVPN-like text"
+                    else -> "Configuration-related text"
+                }
+                val key = "$entryName|${candidate.method}|${candidate.text.hashCode()}"
+                decodeStages.putIfAbsent(key, DecodeStageFinding(entryName, candidate.method, candidate.depth, candidate.text.length, kind))
+            }
             ingestTextCore("$entryName [${candidate.method}]", candidate.text)
         }
     }
@@ -191,6 +213,7 @@ object Analyzer {
     private const val MAX_ENTRY_BYTES_DEX = 16 * 1024 * 1024
     private const val MAX_ENTRY_BYTES_DEFAULT = 3 * 1024 * 1024
     private const val MAX_ENTRY_BYTES_ASSETS = 10 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES_ARCHIVE = 32 * 1024 * 1024
     private const val MAX_ENTRY_BYTES_NATIVE = 48 * 1024 * 1024
     private const val MAX_NESTED_ENTRY_BYTES = 2 * 1024 * 1024
     private const val MAX_NESTED_ENTRIES = 500
@@ -312,6 +335,7 @@ object Analyzer {
                         val limit = when {
                             isDex -> MAX_ENTRY_BYTES_DEX
                             entry.name.startsWith("assets/") -> MAX_ENTRY_BYTES_ASSETS
+                            entry.name.endsWith(".zip", true) || entry.name.endsWith(".jar", true) || entry.name.endsWith(".apk", true) -> MAX_ENTRY_BYTES_ARCHIVE
                             entry.name.startsWith("lib/") && entry.name.endsWith(".so") -> MAX_ENTRY_BYTES_NATIVE
                             else -> MAX_ENTRY_BYTES_DEFAULT
                         }
@@ -340,13 +364,64 @@ object Analyzer {
                                         dex.classes.forEach { append(it.descriptor).append('\n') }
                                         dex.methods.forEach { append(it.owner).append(' ').append(it.name).append(' ').append(it.prototype).append('\n') }
                                         dex.protocolEvidence.forEach { append(it).append('\n') }
+                                        dex.codeEvidence.forEach { code ->
+                                            append(code.owner).append("->").append(code.methodName).append('\n')
+                                            code.stringReferences.forEach { append(it).append('\n') }
+                                            code.methodCalls.forEach { append(it).append('\n') }
+                                            code.fieldReferences.forEach { append(it).append('\n') }
+                                        }
                                     }
                                     agg.ingestText(entry.name + " (DEX class/method metadata)", structuralEvidence)
                                 }
                                 agg.ingestText(entry.name, DexEngine.extractStrings(bytes).joinToString("\n"))
                             }
-                            entry.name.endsWith(".zip", true) || entry.name.endsWith(".jar", true) || entry.name.endsWith(".apk", true) -> {
-                                scanNestedArchive(bytes, listener) { nestedText -> agg.ingestText(entry.name, nestedText) }
+                            entry.name.endsWith(".zip", true) || entry.name.endsWith(".jar", true) || entry.name.endsWith(".apk", true) || isZipPayload(bytes) -> {
+                                scanNestedArchive(bytes, listener, { nestedName, reason ->
+                                    if (reason.contains("safety cap") || reason.contains("exceeds") || reason.contains("entry-count limit")) skippedLarge++
+                                    else failures.add("${entry.name}!/$nestedName: $reason")
+                                    if (oversizeDetails.size < 50) oversizeDetails.add("${entry.name}!/$nestedName ($reason)")
+                                }) { nestedName, nestedBytes ->
+                                    val source = "${entry.name}!/$nestedName"
+                                    ConfigArtifactInspector.inspect(source, nestedBytes)?.let { finding ->
+                                        agg.configurationEvidence.putIfAbsent(source, finding)
+                                    }
+                                    when {
+                                        nestedName.matches(Regex("classes(\\d*)\\.dex")) -> {
+                                            DexStructureEngine.analyze(source, nestedBytes)?.let { dex ->
+                                                dexAnalyses.add(dex)
+                                                val evidence = buildString {
+                                                    dex.classes.forEach { append(it.descriptor).append('\n') }
+                                                    dex.methods.forEach { append(it.owner).append(' ').append(it.name).append(' ').append(it.prototype).append('\n') }
+                                                    dex.codeEvidence.forEach { code ->
+                                                        append(code.owner).append("->").append(code.methodName).append('\n')
+                                                        code.stringReferences.forEach { append(it).append('\n') }
+                                                        code.methodCalls.forEach { append(it).append('\n') }
+                                                        code.fieldReferences.forEach { append(it).append('\n') }
+                                                    }
+                                                    dex.protocolEvidence.forEach { append(it).append('\n') }
+                                                }
+                                                agg.ingestText("$source (DEX code references)", evidence)
+                                            }
+                                            agg.ingestText(source, DexEngine.extractStrings(nestedBytes).joinToString("\n"))
+                                        }
+                                        nestedName.startsWith("lib/") && nestedName.endsWith(".so") -> {
+                                            val baseName = nestedName.substringAfterLast('/').removePrefix("lib").removeSuffix(".so").lowercase()
+                                            KNOWN_TUNNEL_ENGINE_BASENAMES.firstOrNull { baseName.contains(it) }?.let { engine ->
+                                                val label = "$source ($engine)"
+                                                if (label !in nativeTunnelEngines) nativeTunnelEngines.add(label)
+                                            }
+                                            NativeElfEngine.inspect(source, nestedBytes)?.let { nativeLibraries.add(it) }
+                                            val printable = PrintableStringEngine.extract(nestedBytes)
+                                            if (printable.isNotBlank()) agg.ingestText(source, printable)
+                                        }
+                                        else -> {
+                                            val decoded = decodeCandidate(nestedBytes)
+                                            if (decoded.isNotBlank()) agg.ingestText(source, decoded)
+                                            val printable = PrintableStringEngine.extract(nestedBytes)
+                                            if (printable.isNotBlank()) agg.ingestText(source, printable)
+                                        }
+                                    }
+                                }
                             }
                             DbEngine.looksLikeSqlite(bytes) -> {
                                 val result = DbEngine.inspect(bytes, context.cacheDir, entry.name)
@@ -401,7 +476,7 @@ object Analyzer {
             unsupportedNotes.addAll(unsupportedNotesEarly)
             if (dexCount == 0) unsupportedNotes.add("No classes.dex entries were found or readable; DEX-based evidence is unavailable for this APK.")
             if (confirmed.isEmpty() && partial.isEmpty() && remoteRefs.isNotEmpty()) {
-                unsupportedNotes.add("No server profile objects were recovered from the APK contents, but references to a remote configuration source were found. This app likely fetches its server list at runtime rather than shipping it inside the APK; such configuration cannot be recovered by static analysis alone.")
+                unsupportedNotes.add("No server profile objects were recovered from the APK contents, but references to a remote configuration source were found. The reference may be used to fetch configuration at runtime; static evidence alone cannot establish whether it supplies the active server list.")
             }
             if (confirmed.isEmpty() && partial.isEmpty() && remoteRefs.isEmpty() && dbResults.all { it.rows.isEmpty() }) {
                 unsupportedNotes.add("No recognisable server configuration, remote config reference, or database record was found. The profiles may be strongly encrypted, assembled purely at runtime from separate pieces, or simply absent from this APK.")
@@ -412,8 +487,8 @@ object Analyzer {
                         "libraries (see NATIVE TUNNEL ENGINES below). That is ordinary architecture for a " +
                         "multi-protocol VPN client, not a sign of deliberate app protection — but it does mean " +
                         "the protocol implementation lives in those binaries, not in Java/Kotlin, and the " +
-                        "per-server values they need (host, port, credentials) are almost certainly supplied to " +
-                        "them at connect-time from data this static scan cannot see."
+                        "per-server values they need (host, port, credentials) may be supplied to " +
+                        "them at connect-time from runtime or remote data this static scan cannot see."
                 )
             }
             dbResults.filter { it.openError != null }.forEach {
@@ -432,42 +507,77 @@ object Analyzer {
                 candidateHosts = agg.hosts(), candidateIps = agg.ips(), candidatePorts = agg.ports(),
                 protocolLabels = agg.protocols(), nativeTunnelEngines = nativeTunnelEngines,
                 nativeLibraries = nativeLibraries, dexAnalyses = dexAnalyses, jniCorrelations = jniCorrelations, unsupportedNotes = unsupportedNotes,
-                configurationEvidence = agg.configurationEvidence.values.toList()
+                configurationEvidence = agg.configurationEvidence.values.toList(),
+                decodeStages = agg.decodeStages.values.toList()
             )
         } finally {
             temp.delete()
         }
     }
 
-    /** Streams each nested entry's extracted text to [onText] immediately rather than building
-     *  and returning one large accumulated string. */
-    private fun scanNestedArchive(bytes: ByteArray, listener: ScanListener, onText: (String) -> Unit) {
+    /** Scans nested archives while retaining the true inner source path for every finding. */
+    private fun scanNestedArchive(
+        bytes: ByteArray,
+        listener: ScanListener,
+        onSkipped: (String, String) -> Unit,
+        onEntry: (String, ByteArray) -> Unit
+    ) {
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { nested ->
                 var entry = nested.nextEntry
+                if (entry == null) onSkipped("<archive>", "not a readable nested ZIP/JAR/APK archive")
                 var count = 0
+                var totalBytes = 0L
                 while (entry != null && count++ < MAX_NESTED_ENTRIES) {
                     if (listener.isCancelled()) break
                     if (!entry.isDirectory) {
+                        val limit = when {
+                            entry.name.matches(Regex("classes(\\d*)\\.dex")) -> MAX_ENTRY_BYTES_DEX
+                            entry.name.startsWith("assets/") -> MAX_ENTRY_BYTES_ASSETS
+                            entry.name.startsWith("lib/") && entry.name.endsWith(".so") -> MAX_ENTRY_BYTES_NATIVE
+                            else -> MAX_NESTED_ENTRY_BYTES
+                        }
                         try {
-                            val content = readBounded(nested, MAX_NESTED_ENTRY_BYTES)
+                            val content = readBounded(nested, limit)
                             if (content != null) {
-                                if (entry.name.matches(Regex("classes(\\d*)\\.dex"))) {
-                                    onText(DexEngine.extractStrings(content).joinToString("\n"))
-                                } else {
-                                    val printable = PrintableStringEngine.extract(content)
-                                    if (printable.isNotBlank()) onText(printable)
-                                    val decoded = decodeCandidate(content)
-                                    if (decoded.isNotBlank()) onText(decoded)
+                                totalBytes += content.size
+                                if (totalBytes > 64L * 1024 * 1024) {
+                                    onSkipped(entry.name, "nested archive cumulative 64MB output safety cap reached")
+                                    break
                                 }
+                                onEntry(entry.name, content)
+                            } else {
+                                val size = if (entry.size >= 0) "${entry.size} bytes" else "unknown size"
+                                onSkipped(entry.name, "nested entry exceeds ${limit / (1024 * 1024)}MB safety cap; declared size $size")
+                                // Do not closeEntry() after a cap is hit: ZipInputStream.closeEntry()
+                                // drains the rest of the compressed member and can defeat the cap.
+                                break
                             }
-                        } catch (_: Exception) { /* only this nested entry is skipped */ }
+                        } catch (error: Exception) {
+                            onSkipped(entry.name, "nested entry read failed: ${error.javaClass.simpleName}")
+                            break
+                        }
                     }
-                    try { nested.closeEntry() } catch (_: Exception) { break }
+                    try { nested.closeEntry() } catch (_: Exception) {
+                        onSkipped(entry.name, "nested archive entry could not be closed")
+                        break
+                    }
                     entry = try { nested.nextEntry } catch (_: Exception) { null }
                 }
+                if (entry != null && count > MAX_NESTED_ENTRIES && !listener.isCancelled()) {
+                    onSkipped(entry.name, "nested archive entry-count limit of $MAX_NESTED_ENTRIES reached")
+                }
             }
-        } catch (_: Exception) { /* not a readable nested ZIP/JAR/APK */ }
+        } catch (error: Exception) {
+            onSkipped("<archive>", "nested archive scan failed: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun isZipPayload(bytes: ByteArray): Boolean {
+        if (bytes.size < 4 || bytes[0] != 'P'.code.toByte() || bytes[1] != 'K'.code.toByte()) return false
+        val third = bytes[2].toInt() and 0xff
+        val fourth = bytes[3].toInt() and 0xff
+        return (third == 3 && fourth == 4) || (third == 5 && fourth == 6) || (third == 7 && fourth == 8)
     }
 
     private fun readBounded(input: java.io.InputStream, limit: Int): ByteArray? {
@@ -486,10 +596,33 @@ object Analyzer {
 
     private fun decodeCandidate(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
+        // This is a convenience pass, not the primary bounded streaming scanner. Never create
+        // arbitrarily large Strings or call readBytes() on attacker-controlled compressed data.
+        val maxTextBytes = 2 * 1024 * 1024
         val candidates = mutableListOf<String>()
-        try { candidates.add(String(bytes, Charsets.UTF_8)) } catch (_: Exception) {}
-        try { candidates.add(String(GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }, Charsets.UTF_8)) } catch (_: Exception) {}
-        try { candidates.add(String(InflaterInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }, Charsets.UTF_8)) } catch (_: Exception) {}
-        return candidates.filter { it.count { c -> c == '{' || c == '}' || c == ':' } >= 3 }.joinToString("\n")
+        if (bytes.size <= maxTextBytes) candidates.add(String(bytes, Charsets.UTF_8))
+        fun decompressBounded(gzip: Boolean): ByteArray? = runCatching {
+            val stream = if (gzip) GZIPInputStream(ByteArrayInputStream(bytes))
+                else InflaterInputStream(ByteArrayInputStream(bytes))
+            stream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > maxTextBytes) throw IllegalStateException("decompressed entry exceeds limit")
+                    out.write(buffer, 0, count)
+                }
+                out.toByteArray()
+            }
+        }.getOrNull()
+        decompressBounded(true)?.let { candidates.add(String(it, Charsets.UTF_8)) }
+        decompressBounded(false)?.let { candidates.add(String(it, Charsets.UTF_8)) }
+        return candidates.filter { candidate ->
+            candidate.count { c -> c == '{' || c == '}' || c == ':' } >= 3 &&
+                candidate.none { it == '\u0000' }
+        }.distinct().joinToString("\n")
     }
 }

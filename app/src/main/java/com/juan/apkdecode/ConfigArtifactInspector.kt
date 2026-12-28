@@ -1,6 +1,5 @@
 package com.juan.apkdecode
 
-import java.util.Base64
 import kotlin.math.ln
 
 /**
@@ -17,8 +16,9 @@ object ConfigArtifactInspector {
 
     fun inspect(entryName: String, bytes: ByteArray): Finding? {
         val name = entryName.lowercase()
-        if (!name.startsWith("assets/") && !name.startsWith("res/raw/")) return null
-        if (!(name.contains("config") || name.contains("custom") || name.contains("v2ray") || name.contains("inject") || name.endsWith(".ovpn"))) return null
+        val archivePath = name.substringAfterLast("!/")
+        if (!archivePath.startsWith("assets/") && !archivePath.startsWith("res/raw/")) return null
+        if (!(archivePath.contains("config") || archivePath.contains("custom") || archivePath.contains("v2ray") || archivePath.contains("inject") || archivePath.endsWith(".ovpn"))) return null
         if (bytes.isEmpty()) return null
 
         val text = bytes.toString(Charsets.UTF_8).trim()
@@ -35,8 +35,7 @@ object ConfigArtifactInspector {
         if (base64Like) {
             val compact = text.filterNot { it.isWhitespace() }
             val decoded = runCatching {
-                val normalized = compact.replace('-', '+').replace('_', '/')
-                Base64.getDecoder().decode(normalized.padEnd((normalized.length + 3) / 4 * 4, '='))
+                decodeBase64(compact)
             }.getOrNull()
             if (decoded != null && decoded.size >= 256) {
                 val entropy = entropy(decoded)
@@ -53,11 +52,42 @@ object ConfigArtifactInspector {
             }
         }
 
-        if (name.endsWith(".ovpn") && Regex("(?im)^\\s*remote\\s+0\\.0\\.0\\.0(?:\\s|$)").containsMatchIn(text)) {
+        if (archivePath.endsWith(".ovpn") && Regex("(?im)^\\s*remote\\s+0\\.0\\.0\\.0(?:\\s|$)").containsMatchIn(text)) {
             return Finding(entryName, "OPENVPN PLACEHOLDER",
                 "The remote endpoint is 0.0.0.0, an unspecified placeholder; this file does not provide a real server address.", bytes.size)
         }
         return null
+    }
+
+    /** Small platform-independent Base64 decoder (minSdk 23; java.util.Base64 is API 26). */
+    private fun decodeBase64(value: String): ByteArray? {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val lookup = IntArray(128) { -1 }
+        alphabet.forEachIndexed { index, char -> lookup[char.code] = index }
+        val output = ByteArray(value.length * 3 / 4 + 3)
+        var out = 0
+        var buffer = 0
+        var bits = 0
+        var paddingStarted = false
+        for (char in value) {
+            if (char == '=') { paddingStarted = true; continue }
+            if (char.code >= lookup.size || paddingStarted) return null
+            val digit = when (char) {
+                '-' -> 62
+                '_' -> 63
+                else -> lookup[char.code]
+            }
+            if (digit < 0) return null
+            buffer = (buffer shl 6) or digit
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                output[out++] = (buffer shr bits).toByte()
+                buffer = buffer and ((1 shl bits) - 1)
+            }
+        }
+        if (bits == 6) return null
+        return output.copyOf(out)
     }
 
     private fun entropy(bytes: ByteArray): Double {

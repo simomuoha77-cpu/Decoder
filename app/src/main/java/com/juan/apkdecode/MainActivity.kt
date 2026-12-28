@@ -72,7 +72,7 @@ class MainActivity : Activity() {
             textSize = 25f; setTextColor(Color.WHITE); setTypeface(null, android.graphics.Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "VPN • SERVER • TWEAKS • AUTO-DECODE BOT | v2.18.0"
+            text = "VPN • SERVER • TWEAKS • AUTO-DECODE BOT | v${BuildConfig.VERSION_NAME}"
             textSize = 13f; setTextColor(Color.rgb(32, 200, 120)); setPadding(0, dp(5), 0, dp(16))
         })
 
@@ -102,6 +102,16 @@ class MainActivity : Activity() {
             text = "NETWORK ANALYSIS"
             setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(25, 90, 140))
             setOnClickListener { showNetworkAnalysis() }
+        }, matchWrap())
+        root.addView(Button(this).apply {
+            text = "AUTOMATIC DECODE / CONFIG EVIDENCE"
+            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(95, 105, 45))
+            setOnClickListener { showDecodeEvidence() }
+        }, matchWrap())
+        root.addView(Button(this).apply {
+            text = "APK STRUCTURE / DEX / NATIVE"
+            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(65, 80, 115))
+            setOnClickListener { showApkStructure() }
         }, matchWrap())
         root.addView(actionButton("IMPORT UPDATE RESPONSE / CONFIG", "TEXT"))
 
@@ -312,7 +322,23 @@ class MainActivity : Activity() {
                                 .show()
                         }
                     } else {
-                        runInstalledApkScan(selected.sourceDir, "$label.apk")
+                        val allDirs = (listOf(selected.sourceDir) + (selected.splitSourceDirs?.toList() ?: emptyList()))
+                            .filter { it.isNotBlank() }
+                        if (allDirs.size == 1) {
+                            runInstalledApkScan(allDirs[0], "$label.apk")
+                        } else {
+                            val splitLabels = allDirs.mapIndexed { i, path ->
+                                if (i == 0) "base.apk" else java.io.File(path).name
+                            }.toTypedArray()
+                            AlertDialog.Builder(this)
+                                .setTitle("$label has ${allDirs.size} APK parts — select one to scan")
+                                .setMessage("Scan each split separately to inspect all installed components. The base APK alone may not contain every native library or resource.")
+                                .setItems(splitLabels) { _, splitWhich ->
+                                    runInstalledApkScan(allDirs[splitWhich], "$label — ${splitLabels[splitWhich]}")
+                                }
+                                .setNegativeButton("CANCEL", null)
+                                .show()
+                        }
                     }
                 }
                 .setNegativeButton("CANCEL", null)
@@ -556,7 +582,7 @@ class MainActivity : Activity() {
 
     private fun profileKey(profile: RecoveredProfile): String {
         val f = profile.fields
-        return listOf(f.optString("Name"), f.optString("ServerIPHost", f.optString("SlowDNSHost", f.optString("V2rayAddress"))), f.optString("ServerProtocol"))
+        return listOf(f.optString("Name"), f.optString("ServerIPHost", f.optString("SlowDNSHost", f.optString("V2rayAddress", f.optString("V2rayHost", f.optString("ServerHost"))))), f.optString("ServerProtocol"))
             .joinToString("|")
     }
 
@@ -565,7 +591,7 @@ class MainActivity : Activity() {
 
     /**
      * Searchable network catalogue backed only by profiles recovered by the APK engines.
-     * "Recommended" means confirmed profiles; "All country" also includes partial candidates.
+     * "Confirmed" means schema-complete recovered data, not live reachability; "All recovered" includes partial profiles.
      * The UI never fabricates a country, server, rating, or working status.
      */
     private fun showRecoveredNetworkList() {
@@ -578,7 +604,7 @@ class MainActivity : Activity() {
         }
         val all = (result.confirmed + result.partial).distinctBy { p ->
             p.fields.optString("Name") + "|" +
-                p.fields.optString("ServerIPHost", p.fields.optString("SlowDNSHost")) + "|" +
+                p.fields.optString("ServerIPHost", p.fields.optString("SlowDNSHost", p.fields.optString("V2rayAddress", p.fields.optString("V2rayHost", p.fields.optString("ServerHost"))))) + "|" +
                 p.fields.optString("ServerPort")
         }
         val dialogRoot = LinearLayout(this).apply {
@@ -646,11 +672,11 @@ class MainActivity : Activity() {
             }
         }
         val recommended = Button(this).apply {
-            text = "RECOMMENDED"
+            text = "CONFIRMED"
             setOnClickListener { confirmedOnly = true; render() }
         }
         val allCountry = Button(this).apply {
-            text = "ALL COUNTRY"
+            text = "ALL RECOVERED"
             setOnClickListener { confirmedOnly = false; render() }
         }
         tabs.addView(recommended, LinearLayout.LayoutParams(0, dp(44), 1f))
@@ -679,19 +705,21 @@ class MainActivity : Activity() {
             return
         }
         val content = buildString {
-            append("Recovered tweak records: ").append(result.tweaks.size).append("\n\n")
+            append("Recovered tweak records: ").append(result.tweaks.size).append("\n")
+            append("COMPLETE means the extracted tweak fields are populated; it does not mean the tunnel works.\n\n")
             if (result.tweaks.isEmpty()) append("No structured tweak records were recovered from readable APK data.")
             result.tweaks.take(500).forEachIndexed { index, tweak ->
                 val f = tweak.fields
                 val name = f.optString("Name", f.optString("name", f.optString("Title", "Unnamed tweak")))
-                append(index + 1).append(". ").append(name).append('\n')
+                append(index + 1).append(". ").append(name).append(" — ").append(tweak.status.name)
+                tweak.protocolAssociation?.let { append(" — Protocol: ").append(it) }
+                append('\n')
                 f.keys().forEach { key -> append("   ").append(key).append(": ").append(f.opt(key)?.toString() ?: "").append('\n') }
                 append("   Source: ").append(tweak.sourceHint).append("\n\n")
             }
             if (result.tweaks.size > 500) append("…more records are available in the JSON export.")
         }
-        AlertDialog.Builder(this).setTitle("RECOVERED TWEAKS (${result.tweaks.size})")
-            .setMessage(content).setPositiveButton("CLOSE", null).show()
+        showScrollableDialog("RECOVERED TWEAKS (${result.tweaks.size})", content)
     }
 
     private fun showNetworkIndicators() {
@@ -715,8 +743,7 @@ class MainActivity : Activity() {
             result.nativeTunnelEngines.forEach { append(" • ").append(it).append('\n') }
             append("\nThese are static-analysis indicators. A candidate endpoint is not proof that the app connected to it.")
         }
-        AlertDialog.Builder(this).setTitle("NETWORK INDICATORS")
-            .setMessage(content).setPositiveButton("CLOSE", null).show()
+        showScrollableDialog("NETWORK INDICATORS", content)
     }
 
     /**
@@ -743,7 +770,7 @@ class MainActivity : Activity() {
             confirmed.take(300).forEachIndexed { index, p ->
                 val f = p.fields
                 val host = f.optString("ServerIPHost", f.optString("SlowDNSHost", f.optString("V2rayAddress", "")))
-                val protocol = f.optString("ServerProtocol", f.optString("TunnelType", f.optString("V2rayProtocol", "")))
+                val protocol = f.optString("ServerProtocol", f.optString("TunnelType", f.optString("V2rayProtocol", f.optString("V2rayProto", ""))))
                 append(index + 1).append(". ").append(f.optString("Name", "(unnamed)")).append('\n')
                 append("   Host: ").append(host.ifBlank { "(not present)" }).append("   Protocol: ").append(protocol.ifBlank { "(not present)" }).append('\n')
                 append("   Source: ").append(p.sourceHint).append('\n')
@@ -774,8 +801,7 @@ class MainActivity : Activity() {
             }
             append("\nA CONFIRMED label means the required fields were present and non-placeholder in the APK's own data — it is not proof the server is currently reachable.\n")
         }
-        AlertDialog.Builder(this).setTitle("SERVER EXTRACTION (${confirmed.size} confirmed • ${partial.size} partial)")
-            .setMessage(content).setPositiveButton("CLOSE", null).show()
+        showScrollableDialog("SERVER EXTRACTION (${confirmed.size} confirmed • ${partial.size} partial)", content)
     }
 
     /**
@@ -785,6 +811,86 @@ class MainActivity : Activity() {
      * reserved IP range) — so a long list of indicators isn't read as 150 possible VPN servers
      * when most of it is ordinary library/SDK noise.
      */
+    /** Shows the exact asset-level evidence produced by the automatic decode/config inspector. */
+    private fun showDecodeEvidence() {
+        val result = latestAnalysisResult
+        if (result == null) {
+            AlertDialog.Builder(this).setTitle("AUTOMATIC DECODE / CONFIG EVIDENCE")
+                .setMessage("Scan an APK first. This view reports recognized templates, opaque assets and supported decoding stages.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val findings = result.configurationEvidence
+        val stages = result.decodeStages
+        if (findings.isEmpty() && stages.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("AUTOMATIC DECODE")
+                .setMessage("No supported decoding transformation produced configuration-like output, and no asset was classified as a known template or opaque configuration payload. This does not prove the APK contains no runtime or remotely supplied configuration. See the full analysis report for scan limits.")
+                .setPositiveButton("CLOSE", null).show()
+            return
+        }
+        val labels = findings.map { "ASSET: ${it.kind} — ${it.entryName} (${it.byteCount} bytes)" } +
+            stages.map { "DECODE: depth ${it.depth} ${it.method} — ${it.sourceEntry} (${it.outputCharacters} chars)" }
+        AlertDialog.Builder(this).setTitle("AUTO-DECODE / EVIDENCE (${labels.size})")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val detail = if (which < findings.size) {
+                    val item = findings[which]
+                    "File: ${item.entryName}\nType: ${item.kind}\nSize: ${item.byteCount} bytes\n\n${item.detail}\n\nThis is evidence about an APK asset, not proof of a usable VPN profile or reachable server."
+                } else {
+                    val stage = stages[which - findings.size]
+                    "Source: ${stage.sourceEntry}\nTransformation: ${stage.method}\nDepth: ${stage.depth}\nOutput type: ${stage.outputKind}\nOutput length: ${stage.outputCharacters} characters\n\nThe decoded candidate was passed to the server-profile, tweak and network classifiers. Raw decoded text is not duplicated here to avoid retaining credential material. Open Server Extraction or Recovered Tweaks to inspect values that were actually recovered."
+                }
+                AlertDialog.Builder(this).setTitle("EVIDENCE DETAILS").setMessage(detail)
+                    .setPositiveButton("CLOSE", null).show()
+            }.setPositiveButton("CLOSE", null).show()
+    }
+
+    /** Summarises bounded structural DEX and ELF/JNI findings without implying decompilation. */
+    private fun showApkStructure() {
+        val result = latestAnalysisResult
+        if (result == null) {
+            AlertDialog.Builder(this).setTitle("APK STRUCTURE")
+                .setMessage("Scan an APK first to inspect DEX tables, methods, native libraries and JNI evidence.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val details = buildString {
+            append("DEX FILES: ${result.dexAnalyses.size}\n")
+            result.dexAnalyses.forEach { dex ->
+                append("\n${dex.entryName} — DEX ${dex.dexVersion}\n")
+                append("Strings: ${dex.stringCount} | Classes: ${dex.classCount} | Methods: ${dex.methodCount} | Native methods: ${dex.nativeMethodCount}\n")
+                if (dex.protocolEvidence.isNotEmpty()) append("Protocol indicators: ${dex.protocolEvidence.joinToString(", ")}\n")
+                append("Method-body evidence records: ${dex.codeEvidence.size}\n")
+                dex.codeEvidence.take(40).forEach { code ->
+                    append("  ${code.owner}->${code.methodName}\n")
+                    if (code.featureLabels.isNotEmpty()) append("    Features: ${code.featureLabels.joinToString(", ")}\n")
+                    if (code.stringReferences.isNotEmpty()) append("    Strings: ${code.stringReferences.joinToString(" | ")}\n")
+                    if (code.methodCalls.isNotEmpty()) append("    Calls: ${code.methodCalls.take(20).joinToString(" | ")}\n")
+                    if (code.fieldReferences.isNotEmpty()) append("    Fields: ${code.fieldReferences.take(20).joinToString(" | ")}\n")
+                }
+                dex.warnings.forEach { append("Warning: $it\n") }
+            }
+            append("\nNATIVE LIBRARIES: ${result.nativeLibraries.size}\n")
+            result.nativeLibraries.forEach { lib ->
+                append("\n${lib.entryName} (${lib.abi}, ${lib.elfClass}, ${lib.machine})\n")
+                append("JNI_OnLoad: ${lib.jniOnLoad} | Exports: ${lib.jniExports.size}\n")
+                if (lib.relevantExports.isNotEmpty()) append("Relevant exports: ${lib.relevantExports.joinToString(", ")}\n")
+                if (lib.capabilities.isNotEmpty()) append("Capabilities: ${lib.capabilities.joinToString(", ")}\n")
+            }
+            append("\nJNI CORRELATIONS: ${result.jniCorrelations.size}\n")
+            result.jniCorrelations.take(100).forEach { match ->
+                append("${match.owner}->${match.method}${match.prototype} ⇢ ${match.libraryEntry} / ${match.exportedSymbol}\n")
+            }
+            append("\nLimit: this is structural/static evidence. It is not a full Java/DEX decompilation or native source recovery.")
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(TextView(this).apply {
+            text = details; textSize = 13f; setTextColor(Color.WHITE)
+            setTextIsSelectable(true); setPadding(dp(16), dp(16), dp(16), dp(16))
+        })
+        AlertDialog.Builder(this).setTitle("APK STRUCTURE / DEX / NATIVE")
+            .setView(scroll).setPositiveButton("CLOSE", null).show()
+    }
+
     private fun showNetworkAnalysis() {
         val result = latestAnalysisResult
         if (result == null) {
@@ -800,6 +906,7 @@ class MainActivity : Activity() {
         val dnsResolvers = allClassified.filter { it.kind == NetworkIndicatorKind.DNS_RESOLVER }
         val sdkCloud = allClassified.filter { it.kind == NetworkIndicatorKind.SDK_OR_CLOUD_SERVICE }
         val privateReserved = allClassified.filter { it.kind == NetworkIndicatorKind.PRIVATE_OR_RESERVED }
+        val placeholders = allClassified.filter { it.kind == NetworkIndicatorKind.PLACEHOLDER_OR_TEST }
 
         val content = buildString {
             append("VPN SERVER CANDIDATES (").append(vpnCandidates.size).append(") — not matched to a known DNS/SDK/cloud list; still unconfirmed\n")
@@ -819,6 +926,11 @@ class MainActivity : Activity() {
                 append("\nPRIVATE / RESERVED ADDRESSES (").append(privateReserved.size).append(")\n")
                 append("--------------------------------------------------------------\n")
                 privateReserved.forEach { append(" • ").append(it.value).append(" — ").append(it.reason).append('\n') }
+            }
+            if (placeholders.isNotEmpty()) {
+                append("\nPLACEHOLDER / TEST VALUES (").append(placeholders.size).append(")\n")
+                append("--------------------------------------------------------------\n")
+                placeholders.forEach { append(" • ").append(it.value).append(" — ").append(it.reason).append('\n') }
             }
 
             append("\nPORTS (").append(result.candidatePorts.size).append("): ")
@@ -840,8 +952,20 @@ class MainActivity : Activity() {
 
             append("\nThese labels are heuristic (known-list matching), not verified connectivity. A VPN SERVER CANDIDATE is simply an address not matched to any known DNS/SDK/cloud list — it is not confirmed as a working server.\n")
         }
-        AlertDialog.Builder(this).setTitle("NETWORK ANALYSIS (${vpnCandidates.size} candidate • ${dnsResolvers.size} DNS • ${sdkCloud.size} SDK/cloud)")
-            .setMessage(content).setPositiveButton("CLOSE", null).show()
+        showScrollableDialog("NETWORK ANALYSIS (${vpnCandidates.size} candidate • ${dnsResolvers.size} DNS • ${sdkCloud.size} SDK/cloud • ${placeholders.size} placeholder)", content)
+    }
+
+    private fun showScrollableDialog(title: String, content: String) {
+        val textView = TextView(this).apply {
+            text = content
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val scroll = ScrollView(this).apply { addView(textView) }
+        AlertDialog.Builder(this).setTitle(title).setView(scroll)
+            .setPositiveButton("CLOSE", null).show()
     }
 
     private fun showResult(exportJson: JSONObject?, report: String) {
@@ -987,7 +1111,7 @@ class MainActivity : Activity() {
         sb.append(if (rootWrapper != null) "Root configuration document recognised (matches reference schema wrapper).\n\n" else "")
         sb.append("CONFIRMED PROFILES (${confirmed.size}):\n")
         confirmed.take(300).forEach { p -> sb.append(" • ").append(p.fields.optString("Name", "(unnamed)")).append("  ")
-            .append(p.fields.optString("ServerIPHost", p.fields.optString("SlowDNSHost", ""))).append('\n') }
+            .append(p.fields.optString("ServerIPHost", p.fields.optString("SlowDNSHost", p.fields.optString("V2rayAddress", p.fields.optString("V2rayHost", p.fields.optString("ServerHost", "")))))).append('\n') }
         if (confirmed.size > 300) sb.append(" … ${confirmed.size - 300} more — see the JSON export\n")
         sb.append("\nRECOVERED TWEAKS (${foundTweaks.size}):\n")
         foundTweaks.values.take(300).forEach { t -> sb.append(" • ").append(t.fields.optString("Name", t.fields.optString("name", t.fields.optString("Title", "(unnamed tweak)")))).append(" — fields: ").append(t.fields.keys().asSequence().toList().joinToString(", ")).append('\n') }

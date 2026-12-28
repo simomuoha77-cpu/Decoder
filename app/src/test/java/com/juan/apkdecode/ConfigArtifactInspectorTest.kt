@@ -30,6 +30,23 @@ class ConfigArtifactInspectorTest {
         assertEquals("OPENVPN PLACEHOLDER", finding?.kind)
     }
 
+
+    @Test fun recognisesNestedArchiveConfigTemplates() {
+        val json = """{"server":"%s","port":%d,"uuid":"%s"}"""
+        val finding = ConfigArtifactInspector.inspect("bundle.apk!/assets/custom2.json", json.toByteArray())
+        assertNotNull(finding)
+        assertEquals("CONFIGURATION TEMPLATE", finding?.kind)
+    }
+
+    @Test fun handlesUrlSafeBase64WithoutPlatformApi26() {
+        val bytes = ByteArray(4096)
+        java.util.Random(11L).nextBytes(bytes)
+        val urlSafe = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        val finding = ConfigArtifactInspector.inspect("assets/configfile.json", urlSafe.toByteArray())
+        assertNotNull(finding)
+        assertEquals("OPAQUE HIGH-ENTROPY PAYLOAD", finding?.kind)
+    }
+
     @Test fun ignoresUnrelatedAssets() {
         assertNull(ConfigArtifactInspector.inspect("assets/readme.txt", "hello world".toByteArray()))
     }

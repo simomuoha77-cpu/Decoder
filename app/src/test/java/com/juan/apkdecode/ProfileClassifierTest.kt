@@ -115,6 +115,48 @@ class ProfileClassifierTest {
         assertEquals("wifi", redacted.getJSONArray("Networks").getJSONObject(0).getString("name"))
     }
 
+
+    @Test
+    fun `blank protocol and invalid port do not confirm a profile`() {
+        val obj = JSONObject(confirmedJson)
+            .put("ServerProtocol", "")
+            .put("OpenVPNTCPPort", "70000")
+            .put("OpenVPNUdpPort", "0")
+            .put("SSH_Port", "not-a-port")
+            .put("SSLPort", "")
+        val result = ProfileClassifier.classify(obj, "fixture")
+        assertNotNull(result)
+        assertEquals(ProfileStatus.PARTIAL, result!!.status)
+        assertTrue(result.missingFields.any { it.contains("valid port") })
+    }
+
+
+    @Test
+    fun `vless profile without a valid uuid remains partial`() {
+        val obj = JSONObject(confirmedJson).put("V2rayUUID", "not-a-uuid")
+        val result = ProfileClassifier.classify(obj, "fixture")
+        assertNotNull(result)
+        assertEquals(ProfileStatus.PARTIAL, result!!.status)
+        assertTrue(result.missingFields.contains("VLESS/VMess UUID"))
+    }
+
+    @Test
+    fun `trojan profile without a password remains partial`() {
+        val obj = JSONObject("""{"Name":"Trojan node","ServerIPHost":"node.example-vpn.net","ServerProtocol":"TROJAN","ServerPort":443}""")
+        val result = ProfileClassifier.classify(obj, "fixture")
+        assertNotNull(result)
+        assertEquals(ProfileStatus.PARTIAL, result!!.status)
+        assertTrue(result.missingFields.contains("Trojan password"))
+    }
+
+    @Test
+    fun `v2ray address alias is accepted as the source host field`() {
+        val obj = JSONObject("""{"Name":"VLESS node","V2rayAddress":"node.example-vpn.net","V2rayProtocol":"VLESS","V2rayUUID":"a0f6d62b-1234-4567-8910-123456789abc"}""")
+        val result = ProfileClassifier.classify(obj, "fixture")
+        assertNotNull(result)
+        assertEquals(ProfileStatus.CONFIRMED, result!!.status)
+    }
+
     private val wrapperJsonForTest = """{"Version":"1.10","Servers":[$confirmedJson]}"""
 
     @Test
@@ -138,7 +180,7 @@ class ProfileClassifierTest {
 
     @Test
     fun `other common placeholder hosts are also rejected as CONFIRMED`() {
-        for (host in listOf("127.0.0.1", "localhost", "example.com", "yourserver.com", "[host]")) {
+        for (host in listOf("127.0.0.1", "127.0.0.1:443", "0.0.0.0:1194", "localhost", "localhost:443", "example.com", "yourserver.com", "[host]")) {
             val obj = JSONObject(confirmedJson).put("ServerIPHost", host)
             val result = ProfileClassifier.classify(obj, "fixture")
             assertNotNull("expected a profile object for host=$host", result)
