@@ -326,7 +326,7 @@ object Analyzer {
                         }
                         scannedBytes += bytes.size
                         ConfigArtifactInspector.inspect(entry.name, bytes)?.let { finding ->
-                            configurationEvidence.putIfAbsent(entry.name, finding)
+                            agg.configurationEvidence.putIfAbsent(entry.name, finding)
                         }
                         if (entry.name.startsWith("lib/") && entry.name.endsWith(".so")) {
                             NativeElfEngine.inspect(entry.name, bytes)?.let { nativeLibraries.add(it) }
