@@ -178,6 +178,16 @@ object ReportFormatter {
             sb.append("\n")
         }
 
+        if (r.configurationEvidence.isNotEmpty()) {
+            sb.append("CONFIGURATION ASSET EVIDENCE (${r.configurationEvidence.size})\n--------------------------------------\n")
+            sb.append("These files may contain server data or templates, but are not automatically treated as live profiles.\n")
+            r.configurationEvidence.forEach { finding ->
+                sb.append(" • ${finding.entryName} — ${finding.kind} (${finding.byteCount} bytes)\n")
+                sb.append("   ${finding.detail}\n")
+            }
+            sb.append("\n")
+        }
+
         sb.append("CANDIDATE NETWORK INDICATORS (unconfirmed)\n-------------------------------------------\n")
         sb.append("Hostnames (${r.candidateHosts.size}): ${if (r.candidateHosts.isEmpty()) "none" else r.candidateHosts.take(40).joinToString(", ")}\n")
         sb.append("IPv4 addresses (${r.candidateIps.size}): ${if (r.candidateIps.isEmpty()) "none" else r.candidateIps.take(40).joinToString(", ")}\n")

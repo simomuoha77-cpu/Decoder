@@ -59,7 +59,8 @@ class AnalysisResult(
     val nativeLibraries: List<NativeLibraryFinding>,
     val dexAnalyses: List<DexFileAnalysis>,
     val jniCorrelations: List<JniCorrelation>,
-    val unsupportedNotes: List<String>
+    val unsupportedNotes: List<String>,
+    val configurationEvidence: List<ConfigArtifactInspector.Finding>
 )
 
 /**
@@ -101,6 +102,7 @@ private class Aggregates {
     private val ipsSet = LinkedHashSet<String>()
     private val portsSet = LinkedHashSet<Int>()
     private val protocolsSet = LinkedHashSet<String>()
+    val configurationEvidence = LinkedHashMap<String, ConfigArtifactInspector.Finding>()
 
     companion object {
         private const val MAX_INDICATORS = 150
@@ -323,6 +325,9 @@ object Analyzer {
                             continue
                         }
                         scannedBytes += bytes.size
+                        ConfigArtifactInspector.inspect(entry.name, bytes)?.let { finding ->
+                            configurationEvidence.putIfAbsent(entry.name, finding)
+                        }
                         if (entry.name.startsWith("lib/") && entry.name.endsWith(".so")) {
                             NativeElfEngine.inspect(entry.name, bytes)?.let { nativeLibraries.add(it) }
                         }
@@ -390,6 +395,9 @@ object Analyzer {
             val remoteRefs = agg.remoteRefs()
 
             val unsupportedNotes = mutableListOf<String>()
+            if (agg.configurationEvidence.isNotEmpty()) {
+                unsupportedNotes.add("Configuration asset evidence: ${agg.configurationEvidence.size} template/opaque item(s) were identified. See CONFIGURATION ASSET EVIDENCE for exact files and why they are not confirmed server profiles.")
+            }
             unsupportedNotes.addAll(unsupportedNotesEarly)
             if (dexCount == 0) unsupportedNotes.add("No classes.dex entries were found or readable; DEX-based evidence is unavailable for this APK.")
             if (confirmed.isEmpty() && partial.isEmpty() && remoteRefs.isNotEmpty()) {
@@ -423,7 +431,8 @@ object Analyzer {
                 remoteConfigRefs = remoteRefs, dbResults = dbResults,
                 candidateHosts = agg.hosts(), candidateIps = agg.ips(), candidatePorts = agg.ports(),
                 protocolLabels = agg.protocols(), nativeTunnelEngines = nativeTunnelEngines,
-                nativeLibraries = nativeLibraries, dexAnalyses = dexAnalyses, jniCorrelations = jniCorrelations, unsupportedNotes = unsupportedNotes
+                nativeLibraries = nativeLibraries, dexAnalyses = dexAnalyses, jniCorrelations = jniCorrelations, unsupportedNotes = unsupportedNotes,
+                configurationEvidence = agg.configurationEvidence.values.toList()
             )
         } finally {
             temp.delete()
