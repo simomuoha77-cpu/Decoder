@@ -102,3 +102,13 @@ class DbEngineTest {
         assertFalse(DbEngine.looksLikeSqlite(ByteArray(4)))
     }
 }
+
+class PrintableStringEngineLimitTest {
+    @Test
+    fun `caps printable extraction for large binary assets`() {
+        val bytes = ("vpn.example.com\u0000".repeat(2000)).toByteArray(Charsets.UTF_8)
+        val extracted = PrintableStringEngine.extract(bytes, maxChars = 128)
+        assertTrue(extracted.length <= 128)
+        assertTrue(extracted.contains("vpn.example.com"))
+    }
+}

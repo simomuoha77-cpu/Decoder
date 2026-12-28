@@ -47,20 +47,28 @@ object DexEngine {
 
 /** Engine D (part 1): printable ASCII and UTF-16LE string runs from arbitrary binary data. */
 object PrintableStringEngine {
-    fun extract(bytes: ByteArray): String {
-        val out = StringBuilder()
+    fun extract(bytes: ByteArray, maxChars: Int = Int.MAX_VALUE): String {
+        val out = StringBuilder(minOf(bytes.size, maxChars, 65536))
         var i = 0
         while (i < bytes.size) {
             val start = i
             while (i < bytes.size && (bytes[i].toInt() and 255) in 32..126) i++
-            if (i - start >= 4) out.append(String(bytes, start, i - start, Charsets.US_ASCII)).append('\n')
+            if (i - start >= 4 && out.length < maxChars) {
+                val take = minOf(i - start, maxChars - out.length - 1)
+                if (take > 0) out.append(String(bytes, start, take, Charsets.US_ASCII)).append('\n')
+            }
+            if (out.length >= maxChars) return out.toString()
             i = maxOf(i + 1, start + 1)
         }
         i = 0
         while (i + 1 < bytes.size) {
             val start = i
             while (i + 1 < bytes.size && (bytes[i].toInt() and 255) in 32..126 && bytes[i + 1].toInt() == 0) i += 2
-            if (i - start >= 8) out.append(String(bytes, start, i - start, Charsets.UTF_16LE)).append('\n')
+            if (i - start >= 8 && out.length < maxChars) {
+                val take = minOf(i - start, (maxChars - out.length - 1) / 2 * 2)
+                if (take >= 2) out.append(String(bytes, start, take, Charsets.UTF_16LE)).append('\n')
+            }
+            if (out.length >= maxChars) return out.toString()
             i = maxOf(i + 2, start + 2)
         }
         return out.toString()

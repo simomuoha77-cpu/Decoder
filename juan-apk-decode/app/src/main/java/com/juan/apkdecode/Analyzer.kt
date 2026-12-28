@@ -59,7 +59,8 @@ class AnalysisResult(
     val nativeLibraries: List<NativeLibraryFinding>,
     val dexAnalyses: List<DexFileAnalysis>,
     val jniCorrelations: List<JniCorrelation>,
-    val unsupportedNotes: List<String>
+    val unsupportedNotes: List<String>,
+    val configurationEvidence: List<ConfigArtifactInspector.Finding>
 )
 
 /**
@@ -101,6 +102,7 @@ private class Aggregates {
     private val ipsSet = LinkedHashSet<String>()
     private val portsSet = LinkedHashSet<Int>()
     private val protocolsSet = LinkedHashSet<String>()
+    val configurationEvidence = LinkedHashMap<String, ConfigArtifactInspector.Finding>()
 
     companion object {
         private const val MAX_INDICATORS = 150
@@ -111,6 +113,16 @@ private class Aggregates {
      *  text (and any fragments cut from it) be garbage-collected — nothing from it is retained
      *  beyond the small aggregates below. */
     fun ingestText(entryName: String, text: String) {
+        if (text.isEmpty()) return
+        // Autonomous decode pass: feed the original plus bounded decoded/decompressed candidates
+        // through the same classifiers. This keeps every recovered value tied to its source file.
+        ingestTextCore(entryName, text)
+        AutoDecodeBot.expand(text).forEach { candidate ->
+            ingestTextCore("$entryName [${candidate.method}]", candidate.text)
+        }
+    }
+
+    private fun ingestTextCore(entryName: String, text: String) {
         if (text.isEmpty()) return
         ProfileUriEngine.parseText(text, entryName).forEach { p ->
             val key = p.fields.optString("URI", p.fields.optString("Name"))
@@ -178,7 +190,7 @@ object Analyzer {
     // 16MB of String objects — these caps intentionally stay conservative.
     private const val MAX_ENTRY_BYTES_DEX = 16 * 1024 * 1024
     private const val MAX_ENTRY_BYTES_DEFAULT = 3 * 1024 * 1024
-    private const val MAX_ENTRY_BYTES_ASSETS = 10 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES_ASSETS = 24 * 1024 * 1024
     private const val MAX_ENTRY_BYTES_NATIVE = 48 * 1024 * 1024
     private const val MAX_NESTED_ENTRY_BYTES = 2 * 1024 * 1024
     private const val MAX_NESTED_ENTRIES = 500
@@ -313,6 +325,9 @@ object Analyzer {
                             continue
                         }
                         scannedBytes += bytes.size
+                        ConfigArtifactInspector.inspect(entry.name, bytes)?.let { finding ->
+                            configurationEvidence.putIfAbsent(entry.name, finding)
+                        }
                         if (entry.name.startsWith("lib/") && entry.name.endsWith(".so")) {
                             NativeElfEngine.inspect(entry.name, bytes)?.let { nativeLibraries.add(it) }
                         }
@@ -338,6 +353,18 @@ object Analyzer {
                                 if (result != null) {
                                     dbResults.add(result)
                                     result.rows.forEach { row -> agg.ingestJson(entry.name, row) }
+                                }
+                            }
+                            entry.name.startsWith("assets/") && entry.name.endsWith(".dat", true) -> {
+                                // Large binary data assets (for example geoip.dat/geosite.dat)
+                                // are now read under the 24 MB asset cap. Extract only a bounded
+                                // amount of printable text: decoding the entire binary as UTF-8
+                                // or attempting decompression adds memory pressure and noise.
+                                val printable = PrintableStringEngine.extract(bytes, maxChars = 300_000)
+                                if (printable.isNotBlank()) {
+                                    agg.ingestText(entry.name, printable)
+                                    val encodedFinds = EncodingEngine.findEncodedPayloads(printable)
+                                    if (encodedFinds.isNotBlank()) agg.ingestText(entry.name, encodedFinds)
                                 }
                             }
                             else -> {
@@ -380,6 +407,9 @@ object Analyzer {
             val remoteRefs = agg.remoteRefs()
 
             val unsupportedNotes = mutableListOf<String>()
+            if (agg.configurationEvidence.isNotEmpty()) {
+                unsupportedNotes.add("Configuration asset evidence: ${agg.configurationEvidence.size} template/opaque item(s) were identified. See CONFIGURATION ASSET EVIDENCE for exact files and why they are not confirmed server profiles.")
+            }
             unsupportedNotes.addAll(unsupportedNotesEarly)
             if (dexCount == 0) unsupportedNotes.add("No classes.dex entries were found or readable; DEX-based evidence is unavailable for this APK.")
             if (confirmed.isEmpty() && partial.isEmpty() && remoteRefs.isNotEmpty()) {
@@ -413,7 +443,8 @@ object Analyzer {
                 remoteConfigRefs = remoteRefs, dbResults = dbResults,
                 candidateHosts = agg.hosts(), candidateIps = agg.ips(), candidatePorts = agg.ports(),
                 protocolLabels = agg.protocols(), nativeTunnelEngines = nativeTunnelEngines,
-                nativeLibraries = nativeLibraries, dexAnalyses = dexAnalyses, jniCorrelations = jniCorrelations, unsupportedNotes = unsupportedNotes
+                nativeLibraries = nativeLibraries, dexAnalyses = dexAnalyses, jniCorrelations = jniCorrelations, unsupportedNotes = unsupportedNotes,
+                configurationEvidence = agg.configurationEvidence.values.toList()
             )
         } finally {
             temp.delete()
