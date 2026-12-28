@@ -156,6 +156,21 @@ object ReportFormatter {
         }
         sb.append("\n")
 
+        sb.append("NETWORK / CARRIER PROFILE NAMES FOUND (${r.networkLabels.size})\n---------------------------------------------------\n")
+        if (r.networkLabels.isEmpty()) {
+            sb.append("None recovered from readable APK data.\n")
+        } else {
+            sb.append("These are named network/carrier picker entries (e.g. a country or carrier menu) found in app data.\n")
+            sb.append("IMPORTANT: no server address was recovered for these — they are NOT connectable VPN server profiles.\n")
+            r.networkLabels.take(MAX_RENDERED_PROFILES).forEachIndexed { i, n ->
+                val flagPart = if (n.flag.isNullOrBlank()) "" else " ${n.flag}"
+                sb.append("${i + 1}. ${n.name}$flagPart\n   Source: ${n.sourceHint}\n")
+            }
+            if (r.networkLabels.size > MAX_RENDERED_PROFILES)
+                sb.append("… ${r.networkLabels.size - MAX_RENDERED_PROFILES} more network label(s) not shown here — see the JSON export for all of them.\n")
+        }
+        sb.append("\n")
+
         sb.append("CONFIGURATION REFERENCES (${r.remoteConfigRefs.size})\n---------------------------------------\n")
         if (r.remoteConfigRefs.isEmpty()) {
             sb.append("No remote configuration endpoints detected.\n")

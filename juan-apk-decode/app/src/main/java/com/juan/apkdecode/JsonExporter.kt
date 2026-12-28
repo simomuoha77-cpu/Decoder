@@ -37,6 +37,19 @@ object JsonExporter {
         }
         out.put("Tweaks", tweaks)
 
+        // Named network/carrier picker entries (Name + Flag only). Kept under its own key,
+        // never merged into "Servers" — these have no recovered host/port and are NOT
+        // connectable VPN server profiles, just a recovered list of names the app shows the user.
+        val networkLabels = JSONArray()
+        result.networkLabels.forEach { label ->
+            val entry = JSONObject()
+            entry.put("name", label.name)
+            entry.put("flag", label.flag ?: JSONObject.NULL)
+            entry.put("sourceEntry", label.sourceHint)
+            networkLabels.put(entry)
+        }
+        out.put("NetworkLabels", networkLabels)
+
         val partialArray = JSONArray()
         result.partial.forEach { profile ->
             val entry = JSONObject()
@@ -71,6 +84,7 @@ object JsonExporter {
         meta.put("confirmedProfileCount", result.confirmed.size)
         meta.put("partialProfileCount", result.partial.size)
         meta.put("recoveredTweakCount", result.tweaks.size)
+        meta.put("networkLabelCount", result.networkLabels.size)
         meta.put("recoveredTweaks", JSONArray().apply { result.tweaks.forEach { t -> put(JSONObject().put("fields", if (includeSensitiveValues) t.fields else ProfileClassifier.redacted(t.fields)).put("sourceEntry", t.sourceHint)) } })
         val nativeArray = JSONArray()
         result.nativeLibraries.forEach { lib ->

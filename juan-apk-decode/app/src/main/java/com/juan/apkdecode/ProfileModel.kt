@@ -262,6 +262,42 @@ data class RemoteConfigReference(val value: String, val kind: String)
 data class DbFinding(val table: String, val rowCount: Int, val matchedColumns: List<String>)
 
 
+/**
+ * A "network" entry is a named carrier/country selection shown in some apps' own picker UI
+ * (e.g. "kenya AIRTEL Free Net", "South Africa Vodacom free") - it answers "which free-data
+ * trick for my carrier", not "what is the server address". These objects legitimately carry a
+ * display Name and a Flag and nothing resembling ProfileSchema.STRONG_HOST_FIELDS_LOWER, so
+ * ProfileClassifier correctly never turns them into a server profile — that would mean
+ * inventing a host that was never there. This is a separate, honest category: a name was found,
+ * no server address was recovered for it, and the report says exactly that.
+ */
+data class RecoveredNetworkLabel(val name: String, val flag: String?, val sourceHint: String)
+
+object NetworkLabelFinder {
+    private const val MAX_LABELS = 2000
+
+    fun walk(value: Any?, sourceHint: String, out: MutableMap<String, RecoveredNetworkLabel>) {
+        if (out.size >= MAX_LABELS) return
+        when (value) {
+            is JSONObject -> {
+                val keys = value.keys().asSequence().toList()
+                val nameKey = keys.firstOrNull { it.equals("name", true) }
+                val flagKey = keys.firstOrNull { it.equals("flag", true) }
+                if (nameKey != null && flagKey != null) {
+                    val name = value.optString(nameKey, "").trim()
+                    val flag = value.optString(flagKey, "").trim()
+                    if (name.isNotBlank()) {
+                        val id = "$sourceHint|$name|$flag"
+                        out.putIfAbsent(id, RecoveredNetworkLabel(name, flag.ifBlank { null }, sourceHint))
+                    }
+                }
+                keys.forEach { walk(value.opt(it), sourceHint, out) }
+            }
+            is JSONArray -> for (i in 0 until value.length()) walk(value.opt(i), sourceHint, out)
+        }
+    }
+}
+
 /** A tweak is kept separate from a server: it may contain a payload/SNI/proxy template but no endpoint. */
 data class RecoveredTweak(val fields: JSONObject, val sourceHint: String)
 

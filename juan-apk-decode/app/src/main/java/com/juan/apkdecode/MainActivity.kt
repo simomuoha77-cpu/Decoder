@@ -12,7 +12,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.EditText
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -34,7 +33,6 @@ class MainActivity : Activity() {
 
     private var latestReportText: String = "JUAN APK DECODE\nChoose an APK, TXT or JSON file to begin."
     private var lastExportJson: JSONObject? = null
-    private var latestAnalysisResult: AnalysisResult? = null
     private val scanCancelled = AtomicBoolean(false)
     private var scanRunning = false
 
@@ -72,28 +70,11 @@ class MainActivity : Activity() {
             textSize = 25f; setTextColor(Color.WHITE); setTypeface(null, android.graphics.Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "SERVER EXTRACTION • TWEAK RECOVERY • NETWORK DISCOVERY | v2.19.1"
+            text = "VPN profile recovery  •  APK / update response / URI / JSON"
             textSize = 13f; setTextColor(Color.rgb(32, 200, 120)); setPadding(0, dp(5), 0, dp(16))
         })
 
-        // Recovery tools are deliberately placed before the scan/import controls so they
-        // remain visible immediately on launch, rather than being hidden below the fold.
-        root.addView(Button(this).apply {
-            text = "EXTRACT VPN SERVERS / PROFILES"
-            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(190, 35, 130))
-            setOnClickListener { showRecoveredNetworkList() }
-        }, matchWrap())
-        root.addView(Button(this).apply {
-            text = "RECOVER TWEAKS (PAYLOAD / SNI / HOST)"
-            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(135, 65, 170))
-            setOnClickListener { showRecoveredTweaks() }
-        }, matchWrap())
-        root.addView(Button(this).apply {
-            text = "DISCOVER NETWORK INDICATORS (DNS / IP / PORT)"
-            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(45, 105, 155))
-            setOnClickListener { showNetworkIndicators() }
-        }, matchWrap())
-        root.addView(actionButton("DEEP SCAN & DECODE APK", "APK"))
+        root.addView(actionButton("OPEN APK FILE", "APK"))
         root.addView(actionButton("SCAN INSTALLED APP", "INSTALLED"))
         root.addView(actionButton("IMPORT UPDATE RESPONSE / CONFIG", "TEXT"))
 
@@ -181,7 +162,7 @@ class MainActivity : Activity() {
             if (type == "INSTALLED") { showInstalledApps(); return@setOnClickListener }
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                this.type = if (type == "APK") "*/*" else "*/*"
+                this.type = if (type == "APK") "application/vnd.android.package-archive" else "*/*"
                 if (type != "APK") putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/json", "application/*+json"))
             }
             startActivityForResult(intent, requestOpen)
@@ -235,7 +216,7 @@ class MainActivity : Activity() {
 
     private fun dispatch(uri: Uri) {
         val name = displayName(uri)
-        if (listOf(".apk", ".apks", ".xapk", ".zip").any { name.endsWith(it, true) }) runApkScan(uri, name) else runConfigScan(uri, name)
+        if (name.endsWith(".apk", true)) runApkScan(uri, name) else runConfigScan(uri, name)
     }
 
     /** Copies the picked file into the cache (same pattern Analyzer uses) and opens it in the
@@ -469,7 +450,6 @@ class MainActivity : Activity() {
             }
             try {
                 val result = analyze(listener)
-                latestAnalysisResult = result
                 val exportJson = JsonExporter.build(result, includeSensitive)
                 val report = ReportFormatter.format(result)
                 offerAutomaticOnlineUpdate(result, exportJson, report, includeSensitive)
@@ -554,163 +534,6 @@ class MainActivity : Activity() {
 
     /** Posts the finished scan result to the UI thread, itself defensively wrapped: a failure
      *  while formatting/displaying the result must not crash the whole app either. */
-
-    /**
-     * Searchable network catalogue backed only by profiles recovered by the APK engines.
-     * "Recommended" means confirmed profiles; "All country" also includes partial candidates.
-     * The UI never fabricates a country, server, rating, or working status.
-     */
-    private fun showRecoveredNetworkList() {
-        val result = latestAnalysisResult
-        if (result == null) {
-            AlertDialog.Builder(this).setTitle("NETWORK / SERVER LIST")
-                .setMessage("Scan an APK first. The list is populated from profiles actually recovered by the decoder.")
-                .setPositiveButton("OK", null).show()
-            return
-        }
-        val all = (result.confirmed + result.partial).distinctBy { p ->
-            p.fields.optString("Name") + "|" +
-                p.fields.optString("ServerIPHost", p.fields.optString("SlowDNSHost")) + "|" +
-                p.fields.optString("ServerPort")
-        }
-        val dialogRoot = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(8))
-            setBackgroundColor(Color.rgb(232, 232, 232))
-        }
-        val search = EditText(this).apply {
-            hint = "Search network name, host or protocol"
-            isSingleLine = true
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setBackgroundColor(Color.WHITE)
-        }
-        dialogRoot.addView(search, matchWrap())
-        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val listArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val listScroll = ScrollView(this).apply { addView(listArea) }
-        var confirmedOnly = true
-        fun render() {
-            listArea.removeAllViews()
-            val query = search.text.toString().trim().lowercase()
-            val source = if (confirmedOnly) result.confirmed else all
-            val matches = source.filter { p ->
-                val f = p.fields
-                val haystack = buildString {
-                    f.keys().forEach { k -> append(k).append(' ').append(f.optString(k)).append(' ') }
-                }.lowercase()
-                query.isBlank() || haystack.contains(query)
-            }
-            if (matches.isEmpty()) {
-                listArea.addView(TextView(this).apply {
-                    text = if (source.isEmpty()) "No recovered profiles in this category." else "No matching network profiles."
-                    setTextColor(Color.DKGRAY); setPadding(dp(14), dp(18), dp(14), dp(18))
-                })
-            }
-            matches.take(500).forEach { profile ->
-                val f = profile.fields
-                val name = f.optString("Name").ifBlank { "Unnamed network" }
-                val host = f.optString("ServerIPHost",
-                    f.optString("SlowDNSHost", f.optString("V2rayAddress", "Host not recovered")))
-                val protocol = f.optString("ServerProtocol",
-                    f.optString("TunnelType", f.optString("V2rayProtocol", "Protocol not identified")))
-                val row = Button(this).apply {
-                    text = "🌐  $name\n     $host  •  $protocol"
-                    textSize = 13f
-                    gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-                    setTextColor(Color.rgb(190, 35, 130))
-                    setBackgroundColor(Color.WHITE)
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
-                    setOnClickListener {
-                        val details = buildString {
-                            append("PROFILE STATUS: ").append(profile.status).append("\n\n")
-                            f.keys().forEach { key ->
-                                append(key).append(": ").append(f.opt(key)?.toString() ?: "").append('\n')
-                            }
-                            append("\nSource: ").append(profile.sourceHint)
-                        }
-                        AlertDialog.Builder(this@MainActivity).setTitle(name)
-                            .setMessage(details).setPositiveButton("CLOSE", null).show()
-                    }
-                }
-                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                lp.bottomMargin = dp(7)
-                listArea.addView(row, lp)
-            }
-        }
-        val recommended = Button(this).apply {
-            text = "RECOMMENDED"
-            setOnClickListener { confirmedOnly = true; render() }
-        }
-        val allCountry = Button(this).apply {
-            text = "ALL COUNTRY"
-            setOnClickListener { confirmedOnly = false; render() }
-        }
-        tabs.addView(recommended, LinearLayout.LayoutParams(0, dp(44), 1f))
-        tabs.addView(allCountry, LinearLayout.LayoutParams(0, dp(44), 1f))
-        dialogRoot.addView(tabs)
-        dialogRoot.addView(listScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(460), 1f
-        ))
-        search.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render() }
-            override fun afterTextChanged(s: android.text.Editable?) {}
-        })
-        render()
-        AlertDialog.Builder(this).setTitle("RECOVERED NETWORKS (${result.confirmed.size} confirmed • ${result.partial.size} partial)")
-            .setView(dialogRoot).setPositiveButton("CLOSE", null).show()
-    }
-
-
-    private fun showRecoveredTweaks() {
-        val result = latestAnalysisResult
-        if (result == null) {
-            AlertDialog.Builder(this).setTitle("RECOVERED TWEAKS")
-                .setMessage("Scan an APK first to look for payload, SNI, host-header and proxy tweak data.")
-                .setPositiveButton("OK", null).show()
-            return
-        }
-        val content = buildString {
-            append("Recovered tweak records: ").append(result.tweaks.size).append("\n\n")
-            if (result.tweaks.isEmpty()) append("No structured tweak records were recovered from readable APK data.")
-            result.tweaks.take(500).forEachIndexed { index, tweak ->
-                val f = tweak.fields
-                val name = f.optString("Name", f.optString("name", f.optString("Title", "Unnamed tweak")))
-                append(index + 1).append(". ").append(name).append('\n')
-                f.keys().forEach { key -> append("   ").append(key).append(": ").append(f.opt(key)?.toString() ?: "").append('\n') }
-                append("   Source: ").append(tweak.sourceHint).append("\n\n")
-            }
-            if (result.tweaks.size > 500) append("…more records are available in the JSON export.")
-        }
-        AlertDialog.Builder(this).setTitle("RECOVERED TWEAKS (${result.tweaks.size})")
-            .setMessage(content).setPositiveButton("CLOSE", null).show()
-    }
-
-    private fun showNetworkIndicators() {
-        val result = latestAnalysisResult
-        if (result == null) {
-            AlertDialog.Builder(this).setTitle("NETWORK INDICATORS")
-                .setMessage("Scan an APK first to collect network indicators.")
-                .setPositiveButton("OK", null).show()
-            return
-        }
-        val content = buildString {
-            append("CANDIDATE HOSTS / DOMAINS (").append(result.candidateHosts.size).append(")\n")
-            result.candidateHosts.forEach { append(" • ").append(it).append('\n') }
-            append("\nCANDIDATE IP ADDRESSES (").append(result.candidateIps.size).append(")\n")
-            result.candidateIps.forEach { append(" • ").append(it).append('\n') }
-            append("\nPORTS (").append(result.candidatePorts.size).append(")\n")
-            result.candidatePorts.forEach { append(" • ").append(it).append('\n') }
-            append("\nPROTOCOL LABELS (").append(result.protocolLabels.size).append(")\n")
-            result.protocolLabels.forEach { append(" • ").append(it).append('\n') }
-            append("\nNATIVE TUNNEL ENGINES (").append(result.nativeTunnelEngines.size).append(")\n")
-            result.nativeTunnelEngines.forEach { append(" • ").append(it).append('\n') }
-            append("\nThese are static-analysis indicators. A candidate endpoint is not proof that the app connected to it.")
-        }
-        AlertDialog.Builder(this).setTitle("NETWORK INDICATORS")
-            .setMessage(content).setPositiveButton("CLOSE", null).show()
-    }
-
     private fun showResult(exportJson: JSONObject?, report: String) {
         runOnUiThread {
             try {
