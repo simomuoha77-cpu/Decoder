@@ -93,6 +93,16 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(45, 105, 155))
             setOnClickListener { showNetworkIndicators() }
         }, matchWrap())
+        root.addView(Button(this).apply {
+            text = "SERVER EXTRACTION"
+            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(20, 130, 90))
+            setOnClickListener { showServerExtraction() }
+        }, matchWrap())
+        root.addView(Button(this).apply {
+            text = "NETWORK ANALYSIS"
+            setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(25, 90, 140))
+            setOnClickListener { showNetworkAnalysis() }
+        }, matchWrap())
         root.addView(actionButton("IMPORT UPDATE RESPONSE / CONFIG", "TEXT"))
 
         root.addView(Button(this).apply {
@@ -706,6 +716,131 @@ class MainActivity : Activity() {
             append("\nThese are static-analysis indicators. A candidate endpoint is not proof that the app connected to it.")
         }
         AlertDialog.Builder(this).setTitle("NETWORK INDICATORS")
+            .setMessage(content).setPositiveButton("CLOSE", null).show()
+    }
+
+    /**
+     * SERVER EXTRACTION: every recovered server-profile object, confirmed or partial, each shown
+     * with its classification, source file, and (for partial profiles) exactly which fields are
+     * missing. This is the same underlying evidence as NETWORK / SERVER LIST, presented as a
+     * flat extraction report rather than a searchable catalogue — the dedicated view section 4/13
+     * of the project spec calls for.
+     */
+    private fun showServerExtraction() {
+        val result = latestAnalysisResult
+        if (result == null) {
+            AlertDialog.Builder(this).setTitle("SERVER EXTRACTION")
+                .setMessage("Scan an APK first. Results shown here come only from configuration actually recovered from the APK's own content.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val confirmed = result.confirmed
+        val partial = result.partial
+        val content = buildString {
+            append("CONFIRMED (").append(confirmed.size).append(") — all required fields recovered, no placeholder values\n")
+            append("--------------------------------------------------------------\n")
+            if (confirmed.isEmpty()) append("None.\n")
+            confirmed.take(300).forEachIndexed { index, p ->
+                val f = p.fields
+                val host = f.optString("ServerIPHost", f.optString("SlowDNSHost", f.optString("V2rayAddress", "")))
+                val protocol = f.optString("ServerProtocol", f.optString("TunnelType", f.optString("V2rayProtocol", "")))
+                append(index + 1).append(". ").append(f.optString("Name", "(unnamed)")).append('\n')
+                append("   Host: ").append(host.ifBlank { "(not present)" }).append("   Protocol: ").append(protocol.ifBlank { "(not present)" }).append('\n')
+                append("   Source: ").append(p.sourceHint).append('\n')
+            }
+            if (confirmed.size > 300) append(" … ${confirmed.size - 300} more — see the JSON export\n")
+
+            append("\nPARTIAL / INCOMPLETE (").append(partial.size).append(") — some fields recovered, essential fields missing\n")
+            append("--------------------------------------------------------------\n")
+            if (partial.isEmpty()) append("None.\n")
+            partial.take(300).forEachIndexed { index, p ->
+                val f = p.fields
+                val host = f.optString("ServerIPHost", f.optString("SlowDNSHost", f.optString("V2rayAddress", "")))
+                append(index + 1).append(". ").append(f.optString("Name", "(unnamed)")).append('\n')
+                append("   Host: ").append(host.ifBlank { "(not present)" }).append('\n')
+                append("   Missing: ").append(p.missingFields.joinToString(", ")).append('\n')
+                p.reason?.let { append("   Reason: ").append(it).append('\n') }
+                append("   Source: ").append(p.sourceHint).append('\n')
+            }
+            if (partial.size > 300) append(" … ${partial.size - 300} more — see the JSON export\n")
+
+            if (result.configurationEvidence.isNotEmpty()) {
+                append("\nCONFIGURATION ASSET EVIDENCE (").append(result.configurationEvidence.size).append(") — template/opaque files, not profiles\n")
+                append("--------------------------------------------------------------\n")
+                result.configurationEvidence.take(100).forEach { finding ->
+                    append(" • ").append(finding.entryName).append(" — ").append(finding.kind).append('\n')
+                    append("   ").append(finding.detail).append('\n')
+                }
+            }
+            append("\nA CONFIRMED label means the required fields were present and non-placeholder in the APK's own data — it is not proof the server is currently reachable.\n")
+        }
+        AlertDialog.Builder(this).setTitle("SERVER EXTRACTION (${confirmed.size} confirmed • ${partial.size} partial)")
+            .setMessage(content).setPositiveButton("CLOSE", null).show()
+    }
+
+    /**
+     * NETWORK ANALYSIS: the same unconfirmed host/IP indicators as NETWORK INDICATORS, but split
+     * by [NetworkClassifier] into likely VPN candidates versus addresses that are almost
+     * certainly something else (a public DNS resolver, an SDK/cloud/CDN endpoint, or a private
+     * reserved IP range) — so a long list of indicators isn't read as 150 possible VPN servers
+     * when most of it is ordinary library/SDK noise.
+     */
+    private fun showNetworkAnalysis() {
+        val result = latestAnalysisResult
+        if (result == null) {
+            AlertDialog.Builder(this).setTitle("NETWORK ANALYSIS")
+                .setMessage("Scan an APK first to analyse its network indicators.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val classifiedHosts = NetworkClassifier.classifyHosts(result.candidateHosts)
+        val classifiedIps = NetworkClassifier.classifyIps(result.candidateIps)
+        val allClassified = classifiedHosts + classifiedIps
+        val vpnCandidates = allClassified.filter { it.kind == NetworkIndicatorKind.VPN_CANDIDATE }
+        val dnsResolvers = allClassified.filter { it.kind == NetworkIndicatorKind.DNS_RESOLVER }
+        val sdkCloud = allClassified.filter { it.kind == NetworkIndicatorKind.SDK_OR_CLOUD_SERVICE }
+        val privateReserved = allClassified.filter { it.kind == NetworkIndicatorKind.PRIVATE_OR_RESERVED }
+
+        val content = buildString {
+            append("VPN SERVER CANDIDATES (").append(vpnCandidates.size).append(") — not matched to a known DNS/SDK/cloud list; still unconfirmed\n")
+            append("--------------------------------------------------------------\n")
+            if (vpnCandidates.isEmpty()) append("None.\n")
+            vpnCandidates.take(150).forEach { append(" • ").append(it.value).append('\n') }
+
+            append("\nPUBLIC DNS RESOLVERS (").append(dnsResolvers.size).append(")\n")
+            append("--------------------------------------------------------------\n")
+            dnsResolvers.forEach { append(" • ").append(it.value).append(" — ").append(it.reason).append('\n') }
+
+            append("\nSDK / CLOUD / CDN ENDPOINTS (").append(sdkCloud.size).append(")\n")
+            append("--------------------------------------------------------------\n")
+            sdkCloud.take(100).forEach { append(" • ").append(it.value).append(" — ").append(it.reason).append('\n') }
+
+            if (privateReserved.isNotEmpty()) {
+                append("\nPRIVATE / RESERVED ADDRESSES (").append(privateReserved.size).append(")\n")
+                append("--------------------------------------------------------------\n")
+                privateReserved.forEach { append(" • ").append(it.value).append(" — ").append(it.reason).append('\n') }
+            }
+
+            append("\nPORTS (").append(result.candidatePorts.size).append("): ")
+            append(if (result.candidatePorts.isEmpty()) "none" else result.candidatePorts.joinToString(", ")).append('\n')
+            append("PROTOCOL LABELS (").append(result.protocolLabels.size).append("): ")
+            append(if (result.protocolLabels.isEmpty()) "none" else result.protocolLabels.joinToString(", ")).append('\n')
+
+            if (result.remoteConfigRefs.isNotEmpty()) {
+                append("\nREMOTE CONFIGURATION REFERENCES (").append(result.remoteConfigRefs.size).append(")\n")
+                append("--------------------------------------------------------------\n")
+                result.remoteConfigRefs.take(50).forEach { append(" • ").append(it.value).append(" — ").append(it.kind).append('\n') }
+            }
+
+            if (result.nativeTunnelEngines.isNotEmpty()) {
+                append("\nNATIVE TUNNEL ENGINES (").append(result.nativeTunnelEngines.size).append(")\n")
+                append("--------------------------------------------------------------\n")
+                result.nativeTunnelEngines.forEach { append(" • ").append(it).append('\n') }
+            }
+
+            append("\nThese labels are heuristic (known-list matching), not verified connectivity. A VPN SERVER CANDIDATE is simply an address not matched to any known DNS/SDK/cloud list — it is not confirmed as a working server.\n")
+        }
+        AlertDialog.Builder(this).setTitle("NETWORK ANALYSIS (${vpnCandidates.size} candidate • ${dnsResolvers.size} DNS • ${sdkCloud.size} SDK/cloud)")
             .setMessage(content).setPositiveButton("CLOSE", null).show()
     }
 
