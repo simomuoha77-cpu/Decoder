@@ -350,7 +350,7 @@ object TweakClassifier {
                     val protocolAssociation = keys.firstOrNull { it.lowercase() in setOf("serverprotocol", "protocol", "tunneltype", "v2rayprotocol", "v2rayproto") }
                         ?.let { value.optString(it).takeIf { protocol -> protocol.isNotBlank() && !protocol.equals("null", true) } }
                     val id = "${name ?: "unnamed"}|${sourceHint}|${copy.toString().hashCode()}"
-                    out.putIfAbsent(id, RecoveredTweak(copy, sourceHint, status, protocolAssociation))
+                    if (!out.containsKey(id)) out[id] = RecoveredTweak(copy, sourceHint, status, protocolAssociation)
                 }
                 keys.forEach { walk(value.opt(it), sourceHint, out) }
             }

@@ -138,7 +138,7 @@ private class Aggregates {
                     else -> "Configuration-related text"
                 }
                 val key = "$entryName|${candidate.method}|${candidate.text.hashCode()}"
-                decodeStages.putIfAbsent(key, DecodeStageFinding(entryName, candidate.method, candidate.depth, candidate.text.length, kind))
+                if (!decodeStages.containsKey(key)) decodeStages[key] = DecodeStageFinding(entryName, candidate.method, candidate.depth, candidate.text.length, kind)
             }
             ingestTextCore("$entryName [${candidate.method}]", candidate.text)
         }
@@ -161,7 +161,7 @@ private class Aggregates {
         }
         if (remoteRefsMap.size < MAX_REFS) {
             RemoteConfigEngine.findReferences(text).forEach { ref ->
-                if (remoteRefsMap.size < MAX_REFS) remoteRefsMap.putIfAbsent(ref.value, ref)
+                if (remoteRefsMap.size < MAX_REFS) if (!remoteRefsMap.containsKey(ref.value)) remoteRefsMap[ref.value] = ref
             }
         }
         if (hostsSet.size < MAX_INDICATORS) {
@@ -350,7 +350,7 @@ object Analyzer {
                         }
                         scannedBytes += bytes.size
                         ConfigArtifactInspector.inspect(entry.name, bytes)?.let { finding ->
-                            agg.configurationEvidence.putIfAbsent(entry.name, finding)
+                            if (!agg.configurationEvidence.containsKey(entry.name)) agg.configurationEvidence[entry.name] = finding
                         }
                         if (entry.name.startsWith("lib/") && entry.name.endsWith(".so")) {
                             NativeElfEngine.inspect(entry.name, bytes)?.let { nativeLibraries.add(it) }
@@ -383,7 +383,7 @@ object Analyzer {
                                 }) { nestedName, nestedBytes ->
                                     val source = "${entry.name}!/$nestedName"
                                     ConfigArtifactInspector.inspect(source, nestedBytes)?.let { finding ->
-                                        agg.configurationEvidence.putIfAbsent(source, finding)
+                                        if (!agg.configurationEvidence.containsKey(source)) agg.configurationEvidence[source] = finding
                                     }
                                     when {
                                         nestedName.matches(Regex("classes(\\d*)\\.dex")) -> {

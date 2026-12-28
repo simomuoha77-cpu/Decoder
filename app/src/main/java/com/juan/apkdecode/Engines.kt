@@ -241,11 +241,11 @@ object RemoteConfigEngine {
                 looksConfig -> "likely configuration/server-list endpoint"
                 else -> "network endpoint (purpose unclear)"
             }
-            if (looksConfig) refs.putIfAbsent(url, RemoteConfigReference(url, kind))
+            if (looksConfig) if (!refs.containsKey(url)) refs[url] = RemoteConfigReference(url, kind)
         }
         for ((marker, label) in sdkHints) {
             if (text.contains(marker, ignoreCase = true)) {
-                refs.putIfAbsent(marker, RemoteConfigReference(marker, "$label SDK reference — no literal URL, delivered through the SDK itself"))
+                if (!refs.containsKey(marker)) refs[marker] = RemoteConfigReference(marker, "$label SDK reference — no literal URL, delivered through the SDK itself")
             }
         }
         return refs.values.take(100).toList()

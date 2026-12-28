@@ -19,7 +19,7 @@ object JniCorrelationEngine {
             exports.forEach { (lib, symbol) ->
                 if (symbol == expected || symbol.startsWith(expected + "__")) {
                     val key = "${method.owner}->${method.name}${method.prototype}|${lib.entryName}|$symbol"
-                    out.putIfAbsent(key, JniCorrelation(method.owner, method.name, method.prototype, lib.entryName, symbol))
+                    if (!out.containsKey(key)) out[key] = JniCorrelation(method.owner, method.name, method.prototype, lib.entryName, symbol)
                 }
             }
         }

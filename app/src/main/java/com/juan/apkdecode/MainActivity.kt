@@ -541,7 +541,7 @@ class MainActivity : Activity() {
                         val fetched = OnlineConfigEngine.fetchPublicDocuments(urls)
                         val combined = LinkedHashMap<String, RecoveredProfile>()
                         result.confirmed.forEach { p -> combined[profileKey(p)] = p }
-                        result.partial.forEach { p -> combined.putIfAbsent(profileKey(p), p) }
+                        result.partial.forEach { p -> if (!combined.containsKey(profileKey(p))) combined[profileKey(p)] = p }
                         fetched.flatMap { it.profiles }.forEach { p ->
                             val key = profileKey(p)
                             val old = combined[key]
