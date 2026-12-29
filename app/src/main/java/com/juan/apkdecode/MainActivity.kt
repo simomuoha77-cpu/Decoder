@@ -332,7 +332,6 @@ class MainActivity : Activity() {
                             }.toTypedArray()
                             AlertDialog.Builder(this)
                                 .setTitle("$label has ${allDirs.size} APK parts — select one to scan")
-                                .setMessage("Scan each split separately to inspect all installed components. The base APK alone may not contain every native library or resource.")
                                 .setItems(splitLabels) { _, splitWhich ->
                                     runInstalledApkScan(allDirs[splitWhich], "$label — ${splitLabels[splitWhich]}")
                                 }
