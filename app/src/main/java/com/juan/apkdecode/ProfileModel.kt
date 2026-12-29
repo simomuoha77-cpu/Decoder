@@ -189,17 +189,18 @@ object ProfileClassifier {
             key.lowercase() in protocolKeys && copy.optString(key).isNotBlank() &&
                 copy.optString(key).lowercase() !in setOf("null", "unknown", "none", "-", "placeholder")
         }
-        val hasValidPort = keys.any { key ->
-            if (key.lowercase() !in portKeys) false else {
-                val port = copy.optString(key).trim().toIntOrNull()
-                port != null && port in 1..65535
-            }
+        val declaredPortKeys = keys.filter { it.lowercase() in portKeys }
+        val hasValidPort = declaredPortKeys.any { key ->
+            val port = copy.optString(key).trim().toIntOrNull()
+            port != null && port in 1..65535
         }
-        // Protocol and port are independent essentials: a populated protocol does not
-        // compensate for a missing/invalid port, and a valid port does not identify
-        // which protocol should use it. A profile is confirmable only when both exist.
+        // A protocol is essential. If the export declares one or more port fields, at
+        // least one must be valid; some V2Ray exports identify the endpoint by address
+        // and UUID and omit a separate port field entirely.
         if (!hasProtocol) missing.add("non-empty protocol")
-        if (!hasValidPort) missing.add("valid port (1–65535)")
+        if (declaredPortKeys.isNotEmpty() && !hasValidPort) {
+            missing.add("valid port (1–65535)")
+        }
 
         // A schema-complete record must also carry the protocol's essential identity/auth fields.
         // Multi-protocol exports may contain more than one protocol field, so inspect all of them.
