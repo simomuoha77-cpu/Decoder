@@ -132,6 +132,19 @@ class ProfileClassifierTest {
 
 
     @Test
+    fun `valid port without any protocol does not confirm a profile`() {
+        val obj = JSONObject(confirmedJson)
+            .put("ServerProtocol", "")
+            .put("V2rayProtocol", "")
+            .put("V2rayProto", "")
+            .put("TunnelType", "")
+        val result = ProfileClassifier.classify(obj, "fixture")
+        assertNotNull(result)
+        assertEquals(ProfileStatus.PARTIAL, result!!.status)
+        assertTrue(result.missingFields.any { it.contains("protocol") })
+    }
+
+    @Test
     fun `vless profile without a valid uuid remains partial`() {
         val obj = JSONObject(confirmedJson).put("V2rayUUID", "not-a-uuid")
         val result = ProfileClassifier.classify(obj, "fixture")

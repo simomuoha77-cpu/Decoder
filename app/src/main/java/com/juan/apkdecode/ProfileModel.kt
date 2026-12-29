@@ -195,7 +195,11 @@ object ProfileClassifier {
                 port != null && port in 1..65535
             }
         }
-        if (!hasProtocol && !hasValidPort) missing.add("non-empty protocol or valid port (1–65535)")
+        // Protocol and port are independent essentials: a populated protocol does not
+        // compensate for a missing/invalid port, and a valid port does not identify
+        // which protocol should use it. A profile is confirmable only when both exist.
+        if (!hasProtocol) missing.add("non-empty protocol")
+        if (!hasValidPort) missing.add("valid port (1–65535)")
 
         // A schema-complete record must also carry the protocol's essential identity/auth fields.
         // Multi-protocol exports may contain more than one protocol field, so inspect all of them.
